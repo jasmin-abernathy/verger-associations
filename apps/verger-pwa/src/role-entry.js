@@ -46,7 +46,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
   if (state.view === "recovery") {
     return prefix + (state.recoveryRequested
       ? '<p role="status">Si ce compte existe, un code a été envoyé à son adresse e-mail.</p><form data-form="entry-recovery-complete" class="form"><label>Code reçu par e-mail<input name="code" autocomplete="one-time-code" maxlength="32" required></label><label>Nouveau mot de passe<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><button>Enregistrer le mot de passe</button></form>'
-      : '<form data-form="entry-recovery-request" class="form">' + domain + '<label>Adresse e-mail du compte<input name="email" type="email" autocomplete="email" required maxlength="254" value="'+e(state.email || '')+'"></label><button>Recevoir un code</button></form>') +
+      : '<form data-form="entry-recovery-request" class="form">' + domain + '<label>Adresse e-mail du compte<input name="email" type="email" autocomplete="email" required maxlength="254" value="'+e(state.email || '')+'"></label><button>Recevoir un code</button><button type="button" class="secondary" data-action="entry-recovery-code">J’ai déjà reçu un code</button></form>') +
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Retour à la connexion</button></div></article>';
   }
   if (state.view === "request") {
