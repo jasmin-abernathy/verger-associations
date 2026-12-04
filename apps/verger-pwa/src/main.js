@@ -369,7 +369,7 @@ function isAdministrator() {
 
 function viewAllowed(view, state = currentDoc()) {
   if (authorityState.account?.needsPassword) return view === "profile";
-  if (view === "admin") return true;
+  if (view === "admin") return isAdministrator();
   if (view === "profile") return Boolean(authorityState.account);
   if (["members", "welcome", "settings"].includes(view)) return isAdministrator();
   if (["dashboard", "more"].includes(view)) return true;
