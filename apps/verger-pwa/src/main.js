@@ -68,6 +68,8 @@ import {
   listMessagingMembers,
   listAssociationAccounts,
   changeAssociationAccountRole,
+  deleteAssociationAccount,
+  deleteAssociationInvitation,
   setMessagingAccess,
   createPoll as createAuthorityPoll,
   getPoll as getAuthorityPoll,
@@ -137,6 +139,7 @@ async function enterAssociation(data) {
   currentView = data.account.needsPassword ? "profile" : "dashboard";
   await applyOrganizationProfile(data.organization);
   refreshRememberedAssociations();
+  if (isAdministrator()) void refreshAssociationAccounts();
 }
 let pollRoute = "";
 let installPrompt = null;
@@ -455,24 +458,43 @@ async function handleForm(form) {
     showToast("Fonction réservée aux administrateurs", true);
     return;
   }
-  if (["account-role","account-resend","account-invitation-resend"].includes(type)) {
+  if (["account-role","account-resend","account-invitation-resend","account-delete","account-invitation-delete"].includes(type)) {
     if (!isAdministrator()) return;
     const actorId = authorityState.account.id;
     const orgId = authorityState.account.organizationId;
-    const list = type === "account-invitation-resend" ? authorityState.associationInvitations : authorityState.associationAccounts;
+    const isInvitation = type.startsWith("account-invitation-");
+    const isDeletion = type.endsWith("-delete");
+    const list = isInvitation ? authorityState.associationInvitations : authorityState.associationAccounts;
     const target = list?.find(item=>item.id===form.dataset.id);
-    if (!target || target.id === actorId || target.active === false) return;
+    if (!target || target.id === actorId || (!isDeletion && target.active === false)) return;
     const submit = form.querySelector("button");
     if (submit.disabled) return;
     if (type === "account-role") {
       if (!Object.hasOwn(accountRoleLabels,values.role)) return;
       if (target.role === values.role) { showToast("Ce rôle est déjà attribué."); return; }
       if (!confirm("Modifier les droits de "+target.email+" : "+accountRoleLabels[values.role]+" ? "+(values.role==="administrator"?"Cette personne aura accès à toute l’administration. ":"")+"Elle devra se reconnecter.")) return;
+    } else if (isDeletion) {
+      const confirmedEmail = prompt(isInvitation
+        ? "Annuler définitivement cette invitation ? Saisissez son adresse e-mail pour confirmer : "+target.email
+        : "Supprimer définitivement le compte "+target.email+" ? Ses accès et codes seront révoqués. Son adresse pourra être réutilisée. Les fiches locales, les consultations et le groupe de discussion sont conservés. Une personne déjà admise au groupe doit aussi en être retirée si nécessaire. Saisissez son adresse e-mail pour confirmer.");
+      if (confirmedEmail?.trim().toLowerCase() !== target.email.toLowerCase()) {
+        if (confirmedEmail !== null) showToast("Adresse de confirmation incorrecte.",true);
+        return;
+      }
     } else if (!confirm("Envoyer un e-mail à "+target.email+" ?")) return;
     submit.disabled = true;
     try {
       if (type === "account-role") {
         await changeAssociationAccountRole(target.id,values.role,values.role==="administrator");
+      } else if (isDeletion) {
+        if (isInvitation) await deleteAssociationInvitation(target.id,target.email);
+        else await deleteAssociationAccount(target.id,target.email);
+        if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+        authorityState.directoryInvitation=null;
+        if (isInvitation) authorityState.associationInvitations=authorityState.associationInvitations.filter(item=>item.id!==target.id);
+        else authorityState.associationAccounts=authorityState.associationAccounts.filter(item=>item.id!==target.id);
+        showToast(isInvitation ? "Invitation annulée. Les anciens codes ne sont plus utilisables." : "Compte supprimé. L’adresse e-mail est de nouveau disponible.");
+        void refreshAccessRequests();
       } else {
         const data = await resendInvitation({email:target.email,role:target.role,memberId:target.memberId});
         if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
@@ -776,11 +798,12 @@ async function refreshAssociationAccounts() {
   }
 }
 function checkAssociationAccounts() {
-  if (!document.hidden && navigator.onLine && ["admin","members"].includes(currentView)) void refreshAssociationAccounts();
+  if (!document.hidden && ["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
 }
 window.addEventListener("focus",checkAssociationAccounts);
 document.addEventListener("visibilitychange",checkAssociationAccounts);
-setInterval(checkAssociationAccounts,30000);
+window.addEventListener("online",checkAssociationAccounts);
+setInterval(checkAssociationAccounts,15000);
 
 async function refreshMessagingMembers() {
   if (!isAdministrator()) return;
