@@ -73,6 +73,11 @@ export function resendInvitation({ email, role, memberId }) {
   return request("/invitations/resend", {method:"POST",body:{email,role,memberId}});
 }
 
+export function listMessagingMembers() { return request("/messaging/members"); }
+export function setMessagingAccess(id, allowed) {
+  return request("/messaging/members/" + encodeURIComponent(id), {method:"PATCH",body:{allowed}});
+}
+
 export function listPolls() { return request("/polls"); }
 export function getPoll(id) { return request(`/polls/${encodeURIComponent(id)}`); }
 
