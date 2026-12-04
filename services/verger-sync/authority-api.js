@@ -281,7 +281,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
         FROM invitations i LEFT JOIN accounts a ON a.organization_id=i.organization_id AND a.email=i.email
         WHERE i.organization_id=? AND i.used_at IS NULL AND i.expires_at > ? AND a.id IS NULL
         ORDER BY i.created_at DESC`).all(actor.organizationId,new Date().toISOString());
-      response.json({accounts,invitations});
+      const messaging = db.prepare("SELECT CASE WHEN group_link IS NULL THEN 'reserved' ELSE 'ready' END AS state,sync_stage AS stage,sync_at AS updatedAt FROM messaging_groups WHERE organization_id=?").get(actor.organizationId) || {state:"missing"};
+      response.json({accounts,invitations,messaging});
     } catch (error) { next(error); }
   });
 
@@ -395,8 +396,10 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   app.get("/api/v1/messaging/group", withSession(db), (request, response, next) => {
     try {
       requireMessagingAccess(request.account);
-      const row = db.prepare("SELECT group_link FROM messaging_groups WHERE organization_id = ?").get(request.account.organizationId);
-      response.json({state: row?.group_link ? "ready" : row ? "reserved" : "missing", link:row?.group_link || null});
+      const row = db.prepare("SELECT group_link,sync_stage,sync_at FROM messaging_groups WHERE organization_id = ?").get(request.account.organizationId);
+      const admin = request.account.role === "administrator";
+      response.json({state: row?.group_link ? "ready" : row ? "reserved" : "missing", link:row?.group_link || null,
+        ...(admin ? {stage:row?.sync_stage || null,updatedAt:row?.sync_at || null} : {})});
     } catch (error) { next(error); }
   });
 
@@ -414,6 +417,22 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       });
       response.json(result);
     } catch (error) { next(error); }
+  });
+
+  // Only an authenticated administrator with a recovered local owner group reports progress.
+  // Never send or store a raw SimpleX URL or error body in diagnostic fields.
+  app.post("/api/v1/messaging/group/report", withSession(db), (request,response,next)=>{
+    try {
+      const actor=request.account;
+      if(actor.role!=="administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Action réservée à la présidence.");
+      requireMessagingAccess(actor);
+      const {device,stage,recoverExisting}=request.body||{};
+      if(typeof device!=="string" || !/^[a-f0-9-]{36}$/i.test(device) || !["local_group_found","reading_link","creating_link","invalid_link","publishing","link_unavailable","server_rejected","network_error"].includes(stage)) throw new AuthorityError(400,"invalid_stage","État de synchronisation invalide.");
+      const row=db.prepare("SELECT creation_device,group_link FROM messaging_groups WHERE organization_id=?").get(actor.organizationId);
+      if(!row || (row.creation_device!==device && recoverExisting!==true)) throw new AuthorityError(409,"group_reserved","Réservation non accessible.");
+      if(!row.group_link) db.prepare("UPDATE messaging_groups SET sync_stage=?,sync_at=? WHERE organization_id=? AND group_link IS NULL").run(stage,new Date().toISOString(),actor.organizationId);
+      response.json({ok:true});
+    } catch(error){ next(error); }
   });
 
   app.put("/api/v1/messaging/group", withSession(db), (request, response, next) => {
@@ -435,7 +454,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
         // original reservation has no published invitation. Creation stays reserved
         // to the original device; the client must identify the local owner group.
         if (row.creation_device !== device && request.body?.recoverExisting !== true) throw new AuthorityError(409,"group_reserved","Retrouvez le groupe existant sur son appareil d’origine.");
-        db.prepare("UPDATE messaging_groups SET group_link = ? WHERE organization_id = ? AND group_link IS NULL").run(link, actor.organizationId);
+        db.prepare("UPDATE messaging_groups SET group_link = ?,sync_stage='ready',sync_at=? WHERE organization_id = ? AND group_link IS NULL").run(link,new Date().toISOString(), actor.organizationId);
       });
       response.json({state:"ready",link});
     } catch (error) { next(error); }
