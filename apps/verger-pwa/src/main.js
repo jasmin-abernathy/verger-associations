@@ -365,7 +365,7 @@ function context() {
 }
 
 function isAdministrator() {
-  return authorityState.account?.role === "administrator" &&
+  return authorityState.account?.role === "administrator" && !authorityState.account.needsPassword &&
     authorityState.account.organizationId === currentDoc()?.organization?.id;
 }
 
@@ -1137,9 +1137,20 @@ function setAccessible(enabled) {
   try { localStorage.setItem(STORAGE_KEYS.accessible, String(enabled)); } catch {}
 }
 
+function openEmbeddedChat() {
+  const org=currentDoc()?.organization;
+  const account=authorityState.account;
+  const token=nativeChatSessionToken();
+  if (!account || account.needsPassword || !token || !org?.domainVerified || account.organizationId!==org.id) {
+    showToast("Connectez-vous à votre association avant d’ouvrir la messagerie.",true);
+    return;
+  }
+  window.VergerNative.openChat(token, org.id, org.themeColor || "#315f3a");
+}
 for (const item of navItems) {
   item.addEventListener("click", () => {
     if (setup.active || !viewAllowed(item.dataset.view)) return;
+    if (item.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = item.dataset.view;
     render();
     document.getElementById("content")?.focus({ preventScroll: true });
@@ -1243,6 +1254,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "open-view" && viewAllowed(button.dataset.view)) {
+    if (button.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
     if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
@@ -1252,17 +1264,7 @@ document.addEventListener("click", (event) => {
   }
   if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
   if (action === "copy-association-code") void copyText(authorityState.organization?.joinCode, "Code de l’association copié");
-  if (action === "open-embedded-chat" && embeddedSimplex) {
-    const org=currentDoc()?.organization;
-    const account=authorityState.account;
-    const token=nativeChatSessionToken();
-    if (!account || !token || !org?.domainVerified || account.organizationId!==org.id) {
-      showToast("Connectez-vous à votre association avant d'ouvrir la messagerie.",true);
-      return;
-    }
-    window.VergerNative.openChat(token, org.id, org.themeColor || "#315f3a");
-    return;
-  }
+  if (action === "open-embedded-chat" && embeddedSimplex) { openEmbeddedChat(); return; }
   if (action === "copy-simplex-link") void copyText(readSimplexLink(localStorage, handle.url), "Lien SimpleX copié");
   if (action === "toggle-volunteer") toggleVolunteer(button);
   if (action === "remove-volunteer") updateParticipants("volunteer", button.dataset.id, button.dataset.memberId, false);
