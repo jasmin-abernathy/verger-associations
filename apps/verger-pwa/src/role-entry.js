@@ -24,7 +24,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
     (error ? '<p role="alert" class="warning">'+e(error)+'</p>' : '') +
     (loading ? '<p class="muted" role="status">Vérification en cours…</p>' : '');
   if (state.view === "presidents") {
-    return prefix + '<p>La présidence et la coprésidence gèrent le premier compte de l’association et les accès de l’équipe.</p><div class="entry-actions"><button type="button" data-action="entry-create">Créer et vérifier l’association</button><button type="button" class="secondary" data-action="entry-login">Se connecter à un espace existant</button><button type="button" class="secondary" data-action="entry-request">Demander un accès à la présidence</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button>'+home+'</div></article>';
+    return prefix + '<p>La présidence et la coprésidence gèrent le premier compte de l’association et les accès de l’équipe.</p><div class="entry-actions"><button type="button" data-action="entry-create">Créer et vérifier l’association</button><button type="button" class="secondary" data-action="entry-login">Se connecter à un espace existant</button><button type="button" class="secondary" data-action="entry-accept">J’ai reçu un code de connexion</button><button type="button" class="secondary" data-action="entry-request">Demander un accès à la présidence</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button>'+home+'</div></article>';
   }
   const known = Array.isArray(state.associations) ? state.associations.filter(org => org.domain) : [];
   const selectedDomain = state.domain || "";
