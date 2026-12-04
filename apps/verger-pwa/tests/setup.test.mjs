@@ -138,3 +138,16 @@ test("member role selectors preserve old labels and administration shows activat
   assert.match(admin, /Actualiser les demandes/);
   assert.match(admin, /Rôle actuel : Bureau/);
 });
+
+
+test("Password recovery is reachable from every sign-in screen and confirms the new password",()=>{
+  for(const view of ["choices","presidents","login","accept"]){
+    assert.match(renderRoleEntry({view,role:"presidents"}),/data-action="entry-recovery"/);
+  }
+  const start=renderRoleEntry({view:"recovery",role:"volunteer",domain:"association-test.fr"});
+  assert.match(start,/sans passer par l’administration/);
+  assert.match(start,/name="email"/);
+  const finish=renderRoleEntry({view:"recovery",role:"volunteer",recoveryRequested:true});
+  assert.match(finish,/name="passwordConfirm"/);
+  assert.match(finish,/Recevoir un nouveau code/);
+});
