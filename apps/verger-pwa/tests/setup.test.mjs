@@ -62,7 +62,14 @@ test("les outils sensibles sont absents des écrans membre et accessibles à l'a
   assert.match(renderView("members", state, regular), /Accès réservé/);
   assert.match(renderView("settings", state, admin), /Jeton Sync/);
   assert.match(renderView("admin", state, admin), /Gérer les membres/);
-  assert.match(renderView("admin", state, regular), /Espace responsable/);
+  assert.equal(renderView("admin", state, regular), "");
+  assert.doesNotMatch(renderView("more", state, regular), /Administration|Espace responsable|data-view="admin"/);
+  assert.match(renderView("more", state, admin), /data-view="admin"/);
+  for (const role of ["reader", "facilitator"]) {
+    const other = {authority:{account:{role,organizationId:state.organization.id}}};
+    assert.doesNotMatch(renderView("more",state,other), /Administration|data-view="admin"/);
+    assert.equal(renderView("admin",state,other), "");
+  }
   assert.doesNotMatch(renderView("admin", state, regular), /Jeton Sync/);
 });
 
