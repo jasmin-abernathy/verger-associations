@@ -32,7 +32,7 @@ export function sendVergerEmail(from, { email, subject, text }) {
   });
 }
 
-export function requestPasswordReset(db, { domain, email }, now = Date.now()) {
+export function requestPasswordReset(db, { domain, email }, now = Date.now(), { replaceExisting = false } = {}) {
   const address = String(email || "").trim().toLowerCase();
   if (address.length > 254 || !emailPattern.test(address)) return null;
   const code = randomSecret(24);
@@ -45,9 +45,13 @@ export function requestPasswordReset(db, { domain, email }, now = Date.now()) {
     const result = db.prepare(`INSERT INTO password_resets (account_id, token_hash, expires_at)
       VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE
       SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
-      WHERE password_resets.expires_at <= ?`).run(account.id, hashSecret(code), now + lifetime, now);
+      WHERE password_resets.expires_at <= ? OR ? = 1`).run(account.id, hashSecret(code), now + lifetime, now, replaceExisting ? 1 : 0);
     return result.changes ? { email: account.email, code } : null;
   });
+}
+
+export function discardUndeliveredReset(db, code) {
+  db.prepare("DELETE FROM password_resets WHERE token_hash = ?").run(hashSecret(code));
 }
 
 export function resetPassword(db, { code, password }, now = Date.now()) {
