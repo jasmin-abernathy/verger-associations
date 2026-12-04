@@ -64,6 +64,7 @@ import {
   cancelPoll as cancelAuthorityPoll,
   closePoll as closeAuthorityPoll,
   createInvitation as createAccountInvitation,
+  resendInvitation,
   createPoll as createAuthorityPoll,
   getPoll as getAuthorityPoll,
   getPollResults,
@@ -446,8 +447,29 @@ async function handleForm(form) {
     await handleSetupForm(form, type, values);
     return;
   }
-  if (["member", "member-edit", "organization", "sync", "modules", "account-invite"].includes(type) && !isAdministrator()) {
+  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "account-invite"].includes(type) && !isAdministrator()) {
     showToast("Fonction réservée aux administrateurs", true);
+    return;
+  }
+  if (type === "member-resend") {
+    const member = currentDoc()?.members?.[form.dataset.id];
+    if (!member || member.archived) return;
+    const email = String(member.contact || "").trim().toLowerCase();
+    const role = Object.keys(accountRoleLabels).find(key=>accountRoleLabels[key] === member.role) || "member";
+    if (!confirm("Renvoyer un e-mail à " + email + " ? Les droits d’un compte existant ne seront pas modifiés.")) return;
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    const orgId = currentDoc().organization.id;
+    try {
+      const data = await resendInvitation({email,role,memberId:member.id});
+      if (!isAdministrator() || currentDoc()?.organization?.id !== orgId) return;
+      authorityState.memberInvitation = {...data,email};
+      showToast(data.emailed ? "E-mail transmis au serveur d’envoi" : "Échec de l’envoi. Réessayez ou utilisez le code si disponible.", !data.emailed);
+      render();
+    } catch (error) {
+      showToast(authorityMessage(error), true);
+    } finally { button.disabled = false; }
     return;
   }
   if (type === "member") {
@@ -1143,6 +1165,13 @@ document.addEventListener("click", (event) => {
     entry.role=button.dataset.role;
     entry.view=entry.role==="presidents"?"presidents":"login";
     authorityState.error=""; entry.requestDone=false; render(); return;
+  }
+  if (action === "entry-recovery-code") {
+    entry.recoveryRequested = true;
+    entry.view = "recovery";
+    authorityState.error = "";
+    render();
+    return;
   }
   if (action === "entry-recovery") {
     const values = new FormData(button.form);
