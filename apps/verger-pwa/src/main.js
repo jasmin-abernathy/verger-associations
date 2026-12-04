@@ -122,7 +122,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],accountsError:"",directoryInvitation:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
   pollRoute = "";
 }
 async function enterAssociation(data) {
@@ -217,6 +217,7 @@ window.addEventListener("popstate", (event) => {
       authorityState.results = null;
     }
     render();
+    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
     if (screen.poll && !authorityState.selectedPoll) void openAuthorityPoll(screen.poll);
   } finally {
     restoringNavigation = false;
@@ -786,9 +787,10 @@ async function refreshAssociationAccounts() {
   try {
     const data=await listAssociationAccounts();
     if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==organizationId) return;
-    const changed=Boolean(authorityState.accountsError) || JSON.stringify(data.accounts)!==JSON.stringify(authorityState.associationAccounts) || JSON.stringify(data.invitations)!==JSON.stringify(authorityState.associationInvitations);
+    const changed=Boolean(authorityState.accountsError) || JSON.stringify(data.accounts)!==JSON.stringify(authorityState.associationAccounts) || JSON.stringify(data.invitations)!==JSON.stringify(authorityState.associationInvitations) || JSON.stringify(data.messaging)!==JSON.stringify(authorityState.messagingRegistry);
     authorityState.associationAccounts=data.accounts || [];
     authorityState.associationInvitations=data.invitations || [];
+    authorityState.messagingRegistry=data.messaging || null;
     authorityState.accountsError="";
     if (changed && ["admin","members"].includes(currentView)) render();
   } catch(error) {
@@ -1091,6 +1093,7 @@ async function logOutAuthority() {
   authorityState.messagingMembers = null;
   authorityState.associationAccounts = null;
   authorityState.associationInvitations = [];
+  authorityState.messagingRegistry = null;
   authorityState.accountsError = "";
   authorityState.directoryInvitation = null;
   refreshRememberedAssociations();
