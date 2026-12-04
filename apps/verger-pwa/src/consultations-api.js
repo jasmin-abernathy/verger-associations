@@ -31,9 +31,9 @@ export async function logout() {
   }
 }
 
-export async function acceptInvitation({ token, organizationId }) {
+export async function acceptInvitation({ token, organizationId, password }) {
   const path = nativePlatform ? "/native/invitations/accept" : "/invitations/accept";
-  const data = await request(path, { method: "POST", body: { token, organizationId }, authenticated: false });
+  const data = await request(path, { method: "POST", body: { token, organizationId, password }, authenticated: false });
   if (nativePlatform) nativeSessionToken = String(data.sessionToken || "");
   return data;
 }
