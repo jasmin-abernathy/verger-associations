@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
 import express from "express";
 import { startDomainVerification, completeDomainVerification } from "./organization-registration.js";
@@ -274,7 +275,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
       const accounts = db.prepare(`SELECT id,email,display_name AS displayName,role,member_id AS memberId,active,
         password_hash = 'invitation-only' AS needsPassword,created_at AS createdAt
-        FROM accounts WHERE organization_id = ? ORDER BY email`).all(actor.organizationId)
+        FROM accounts WHERE organization_id = ? AND deleted_at IS NULL ORDER BY email`).all(actor.organizationId)
         .map(row=>({...row,active:Boolean(row.active),needsPassword:Boolean(row.needsPassword)}));
       const invitations = db.prepare(`SELECT i.id,i.email,i.role,i.expires_at AS expiresAt,i.member_id AS memberId
         FROM invitations i LEFT JOIN accounts a ON a.organization_id=i.organization_id AND a.email=i.email
@@ -291,7 +292,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const role = request.body?.role;
       if (!ACCOUNT_ROLES.includes(role)) throw new AuthorityError(400,"invalid_role","Rôle de compte invalide.");
       transaction(db, () => {
-        const target = db.prepare("SELECT id,role,active FROM accounts WHERE id=? AND organization_id=?").get(request.params.id,actor.organizationId);
+        const target = db.prepare("SELECT id,role,active FROM accounts WHERE id=? AND organization_id=? AND deleted_at IS NULL").get(request.params.id,actor.organizationId);
         if (!target) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
         if (!target.active) throw new AuthorityError(409,"account_disabled","Ce compte est désactivé.");
         if (target.role === role) return;
@@ -305,6 +306,63 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       });
       response.json({ok:true});
     } catch (error) { next(error); }
+  });
+
+  // Delete an account without touching the association, its local documents or its chat registry.
+  // Keep anonymized references only when historical polls/votes or issued invitations need them.
+  app.delete("/api/v1/accounts/:id", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const result = transaction(db, () => {
+        const target = db.prepare("SELECT id,email,role,active FROM accounts WHERE id=? AND organization_id=? AND deleted_at IS NULL").get(request.params.id,actor.organizationId);
+        if (!target) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+        if (target.id === actor.id) throw new AuthorityError(409,"self_deletion","Vous ne pouvez pas supprimer votre propre compte. Un autre responsable habilité doit intervenir.");
+        if (request.body?.confirmEmail !== target.email) throw new AuthorityError(400,"confirmation_required","Confirmez l’adresse e-mail du compte à supprimer.");
+        // Do not permit a deletion/recreation to create two votes in an ongoing consultation.
+        const openPoll = db.prepare(`SELECT 1 FROM polls p WHERE p.organization_id=? AND p.status='open'
+          AND (p.created_by_account_id=? OR EXISTS(SELECT 1 FROM poll_responses r WHERE r.poll_id=p.id AND r.account_id=?)) LIMIT 1`).get(actor.organizationId,target.id,target.id);
+        if (openPoll) throw new AuthorityError(409,"open_consultation","Ce compte participe à une consultation ouverte. Clôturez ou annulez cette consultation avant de le supprimer.");
+        const stamp = new Date().toISOString();
+        db.prepare("DELETE FROM sessions WHERE account_id=?").run(target.id);
+        db.prepare("DELETE FROM password_resets WHERE account_id=?").run(target.id);
+        db.prepare("DELETE FROM invitations WHERE organization_id=? AND email=?").run(actor.organizationId,target.email);
+        db.prepare("DELETE FROM access_requests WHERE organization_id=? AND email=?").run(actor.organizationId,target.email);
+        const hasHistory = Boolean(db.prepare(`SELECT 1 AS found WHERE
+          EXISTS(SELECT 1 FROM polls WHERE created_by_account_id=?) OR
+          EXISTS(SELECT 1 FROM poll_responses WHERE account_id=?) OR
+          EXISTS(SELECT 1 FROM invitations WHERE created_by_account_id=?)`).get(target.id,target.id,target.id));
+        if (hasHistory) {
+          db.prepare(`UPDATE accounts SET email=?,password_hash='deleted-account',display_name='',member_id=NULL,
+            active=0,messaging_allowed=0,deleted_at=? WHERE id=?`).run("deleted-"+randomUUID()+"@invalid.invalid",stamp,target.id);
+        } else {
+          db.prepare("DELETE FROM accounts WHERE id=?").run(target.id);
+        }
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,details_json,created_at)
+          VALUES (?,?,'account.deleted','account',?,?,?)`).run(actor.organizationId,actor.id,target.id,JSON.stringify({role:target.role,historyRetained:hasHistory}),stamp);
+        return {ok:true,historyRetained:hasHistory};
+      });
+      response.json(result);
+    } catch (error) { next(error); }
+  });
+
+  // Cancel an unaccepted invitation without deleting an account that has since been activated.
+  app.delete("/api/v1/account-invitations/:id", withSession(db), (request,response,next) => {
+    try {
+      const actor=request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      transaction(db,()=>{
+        const invitation=db.prepare("SELECT email FROM invitations WHERE id=? AND organization_id=? AND used_at IS NULL").get(request.params.id,actor.organizationId);
+        if (!invitation) throw new AuthorityError(404,"invitation_not_found","Invitation introuvable.");
+        if (request.body?.confirmEmail !== invitation.email) throw new AuthorityError(400,"confirmation_required","Confirmez l’adresse de l’invitation.");
+        if (db.prepare("SELECT 1 FROM accounts WHERE organization_id=? AND email=?").get(actor.organizationId,invitation.email)) throw new AuthorityError(409,"account_exists","Le compte est désormais inscrit. Actualisez le registre.");
+        db.prepare("DELETE FROM invitations WHERE organization_id=? AND email=?").run(actor.organizationId,invitation.email);
+        db.prepare("DELETE FROM access_requests WHERE organization_id=? AND email=?").run(actor.organizationId,invitation.email);
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,created_at)
+          VALUES (?,?,'invitation.deleted','invitation',?,?)`).run(actor.organizationId,actor.id,request.params.id,new Date().toISOString());
+      });
+      response.json({ok:true});
+    } catch(error) { next(error); }
   });
 
   // One canonical group per verified association. A reservation is durable across crashes:
