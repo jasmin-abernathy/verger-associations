@@ -151,3 +151,24 @@ test("Password recovery is reachable from every sign-in screen and confirms the 
   assert.match(finish,/name="passwordConfirm"/);
   assert.match(finish,/Recevoir un nouveau code/);
 });
+
+
+test("Co-presidents can activate an invitation and administrators see accounts without local records",()=>{
+  assert.match(renderRoleEntry({view:"presidents",role:"presidents"}),/data-action="entry-accept"/);
+  const state=createInitialState("ALDEBARAN");
+  const directory=[{id:"owner",email:"presidence@example.org",role:"administrator",active:true,needsPassword:false},{id:"member",email:"bureau@example.org",role:"facilitator",active:true,needsPassword:false,memberId:null}];
+  const authority={account:{id:"owner",role:"administrator",organizationId:state.organization.id},associationAccounts:directory,associationInvitations:[{id:"invite",email:"invited@example.org",role:"member"}]};
+  for(const view of ["admin","members"]){
+    const rendered=renderView(view,state,{authority});
+    assert.match(rendered,/Comptes de l’association \(2\)/);
+    assert.match(rendered,/bureau@example.org/);
+    assert.match(rendered,/sans fiche locale/);
+    assert.match(rendered,/data-form="account-role" data-id="member"/);
+    assert.doesNotMatch(rendered,/data-form="account-role" data-id="owner"/);
+    assert.match(rendered,/invited@example.org/);
+    assert.match(rendered,/data-action="refresh-accounts"/);
+  }
+  const regular={...authority,account:{id:"member",role:"facilitator",organizationId:state.organization.id}};
+  assert.doesNotMatch(renderView("admin",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
+  assert.doesNotMatch(renderView("members",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
+});
