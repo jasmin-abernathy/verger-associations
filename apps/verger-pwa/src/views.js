@@ -428,6 +428,6 @@ function profile(_state, { authority }) {
         <button>Enregistrer mon profil</button>
       </form>
       ${authority.error ? `<p role="alert" class="warning">${e(authority.error)}</p>` : ""}
-      <button type="button" class="secondary" data-action="account-logout">Se déconnecter</button>
+      <button type="button" class="secondary" data-action="account-logout">Se déconnecter / changer d’association</button>
     </article>`;
 }
