@@ -73,6 +73,11 @@ export function resendInvitation({ email, role, memberId }) {
   return request("/invitations/resend", {method:"POST",body:{email,role,memberId}});
 }
 
+export function listAssociationAccounts() { return request("/accounts"); }
+export function changeAssociationAccountRole(id, role, confirmAdministrator = false) {
+  return request("/accounts/"+encodeURIComponent(id)+"/role", {method:"PATCH",body:{role,confirmAdministrator}});
+}
+
 export function listMessagingMembers() { return request("/messaging/members"); }
 export function setMessagingAccess(id, allowed) {
   return request("/messaging/members/" + encodeURIComponent(id), {method:"PATCH",body:{allowed}});
