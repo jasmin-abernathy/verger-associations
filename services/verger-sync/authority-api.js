@@ -23,7 +23,7 @@ import {
 import { parseCookies } from "./authority-security.js";
 import { publicOrganization, requestAccess, listAccessRequests, decideAccessRequest } from "./access-requests.js";
 
-import { requestPasswordReset, resetPassword } from "./password-reset.js";
+import { requestPasswordReset, resetPassword, discardUndeliveredReset } from "./password-reset.js";
 
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
@@ -201,6 +201,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const delivery = requestPasswordReset(db, request.body || {});
       response.status(202).json({ accepted: true });
       if (delivery) Promise.resolve().then(() => deliverPasswordReset(delivery)).catch(() => {
+        discardUndeliveredReset(db, delivery.code);
         console.error("Verger password reset email delivery failed");
       });
     } catch (error) { next(error); }
@@ -253,6 +254,40 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const invitation = transaction(db, () => createInvitation(db, request.account, { email, role, memberId }));
       const emailed = await deliverInvitation(invitation, String(email).trim().toLowerCase());
       response.status(201).json({ ...invitation, emailed });
+    } catch (error) { next(error); }
+  });
+
+  // Resend an invitation for a saved member, without duplicating an account or changing its role.
+  app.post("/api/v1/invitations/resend", withSession(db), async (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403, "forbidden", "Action réservée à la présidence.");
+      if (challengeRateLimited(request, "invitation-resend")) throw new AuthorityError(429, "rate_limited", "Trop de renvois. Réessayez plus tard.");
+      const email = String(request.body?.email || "").trim().toLowerCase();
+      if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthorityError(400, "invalid_email", "Adresse e-mail invalide.");
+      const existing = db.prepare("SELECT id, email, active, password_hash FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email);
+      const org = organizationProfile(db, actor);
+      if (existing) {
+        if (!existing.active) throw new AuthorityError(409, "account_disabled", "Ce compte est désactivé.");
+        if (existing.password_hash === "invitation-only") {
+          if (!org.domain) throw new AuthorityError(409, "domain_required", "Le domaine doit être vérifié avant de récupérer le compte.");
+          const delivery = requestPasswordReset(db, {domain:org.domain,email:existing.email}, Date.now(), {replaceExisting:true});
+          if (!delivery) throw new AuthorityError(409, "recovery_unavailable", "Impossible de préparer la récupération du compte.");
+          const emailed = await sendMail({email:delivery.email,subject:"Activer votre compte",text:
+            "Votre compte Verger Associations existe déjà pour " + org.name + " (" + org.domain + "). Pour définir votre mot de passe, choisissez « Mot de passe oublié », puis « J’ai déjà reçu un code ». Saisissez ce code personnel :\r\n\r\n" + delivery.code + "\r\n\r\nCe code expire dans 30 minutes. Ne le communiquez à personne."});
+          if (!emailed) discardUndeliveredReset(db, delivery.code);
+          return response.json({kind:"recovery", emailed});
+        }
+        const emailed = await sendMail({email:existing.email,subject:"Retrouver votre espace",text:
+          "Votre compte Verger Associations est déjà activé pour " + org.name + " (" + (org.domain || "") + "). Connectez-vous avec cette adresse et votre mot de passe. Si vous l’avez oublié, utilisez « Mot de passe oublié » dans l’application."});
+        return response.json({kind:"active", emailed});
+      }
+      const previous = db.prepare("SELECT role, member_id FROM invitations WHERE organization_id = ? AND email = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(actor.organizationId, email);
+      const role = previous?.role || request.body?.role || "member";
+      const memberId = previous?.member_id || request.body?.memberId || null;
+      const invitation = transaction(db, () => createInvitation(db, actor, {email,role,memberId}));
+      const emailed = await deliverInvitation(invitation, email);
+      response.json({kind:"invitation", emailed, ...(emailed ? {} : {token:invitation.token}), role:invitation.role});
     } catch (error) { next(error); }
   });
 
