@@ -320,6 +320,7 @@ function admin(state, context) {
 function settings(state, context) {
   return `${heading("Réglages", "L’application reste utilisable sans serveur. La synchro distante est facultative.")}
     <div class="grid-2">
+      ${messagingSettings(context)}
       <article class="card"><h2>Association</h2><form data-form="organization" class="form"><label>Nom<input name="name" required maxlength="180" value="${e(state.organization.name || "")}"></label><label>Description<textarea name="description" maxlength="1000" rows="3">${e(state.organization.description || "")}</textarea></label><button>Enregistrer</button></form></article>
       <article class="card"><h2>Personnalisation</h2><form data-form="modules" class="form">
         <label>Couleur principale (nuances automatiques)<input name="themeColor" type="color" value="${e(state.organization.themeColor || "#315f3a")}"></label>
@@ -338,6 +339,11 @@ function settings(state, context) {
       </form><p class="warning">La synchronisation est facultative. Elle doit être configurée par la personne qui héberge le serveur.</p></article>
       <article class="card"><h2>État technique</h2><dl class="tech"><dt>Plateforme</dt><dd>${context.nativePlatform ? `Application ${e(context.platformName)}` : "Web / PWA"}</dd><dt>Document</dt><dd><code>${e(context.docUrl)}</code></dd><dt>Stockage</dt><dd>IndexedDB local</dd><dt>Conflits</dt><dd>Automerge CRDT</dd><dt>API</dt><dd>${context.apiUrl ? e(context.apiUrl) : "Non configurée"}</dd><dt>Réseau</dt><dd>${context.syncUrl ? "Local + WebSocket" : "Local uniquement"}</dd></dl></article>
     </div>`;
+}
+function messagingSettings(context) {
+  const members = context.authority?.messagingMembers;
+  const accountId = context.authority?.account?.id;
+  return `<article class="card"><h2>Accès à la messagerie</h2><p>Tous les comptes actifs peuvent rejoindre la discussion par défaut. Vous pouvez bloquer l’accès depuis Verger sans désactiver le compte.</p><p class="muted">Pour retirer une personne déjà membre du groupe chiffré, retirez-la aussi dans les membres du groupe SimpleX. Les messages déjà reçus ne peuvent pas être effacés à distance.</p><button class="secondary" type="button" data-action="refresh-messaging-members">Actualiser la liste</button>${Array.isArray(members) ? (members.length ? '<div class="stack">'+members.map(m=>`<div class="subcard"><p><strong>${e(m.displayName || m.email)}</strong> · ${e(m.email)}</p><p>${m.allowed ? "Accès autorisé" : "Accès bloqué"}</p>${m.id===accountId?"":`<form data-form="messaging-access" data-id="${e(m.id)}"><input type="hidden" name="allowed" value="${m.allowed?"false":"true"}"><button class="secondary">${m.allowed?"Bloquer l’accès":"Rétablir l’accès"}</button></form>`}</div>`).join("")+'</div>' : '<p>Aucun compte actif.</p>') : '<p class="muted">Chargez les comptes pour modifier leurs accès.</p>'}</article>`;
 }
 function archivedRecords(map = {}) {
   return Object.values(map)
@@ -374,7 +380,7 @@ function chat(_state, context) {
   if (context.embeddedSimplex) {
     const presidence=context.authority?.account?.role==="administrator" && context.authority.account.organizationId===_state.organization?.id;
     return `${heading("Discussion", "Les échanges restent dans cette application.")}
-      <article class="card"><h2>Votre messagerie</h2><p>${presidence ? "En tant que membre de la présidence, vous pouvez créer le groupe privé de l’association directement dans la messagerie, sans renseigner de lien d’invitation." : "Rejoignez le groupe privé avec l’invitation de votre association."} La première utilisation nécessite toujours un profil de messagerie chiffrée.</p>
+      <article class="card"><h2>Votre messagerie</h2><p>${presidence ? "Créez ou retrouvez le groupe privé de l’association. Son invitation sera mise à disposition des comptes autorisés." : "Retrouvez la discussion de votre association. Aucun lien à saisir."} La première utilisation nécessite un profil de messagerie chiffrée.</p>
       <button type="button" data-action="open-embedded-chat">${presidence ? "Créer ou ouvrir le groupe" : "Ouvrir la messagerie"}</button>
       <p class="muted">Les invitations sont gérées par les responsables. Chaque appareil rejoint son groupe de manière chiffrée.</p></article>`;
   }
