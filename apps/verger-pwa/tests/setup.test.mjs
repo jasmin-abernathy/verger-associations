@@ -172,3 +172,18 @@ test("Co-presidents can activate an invitation and administrators see accounts w
   assert.doesNotMatch(renderView("admin",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
   assert.doesNotMatch(renderView("members",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
 });
+
+
+test("Administrators can delete accounts or invitations and see the actual group registration state",()=>{
+  const state=createInitialState("ALDEBARAN");
+  const account={id:"owner",role:"administrator",organizationId:state.organization.id};
+  const authority={account,associationAccounts:[{id:"owner",email:"owner@example.test",role:"administrator",active:true},{id:"other",email:"other@example.test",role:"member",active:true}],associationInvitations:[{id:"invite",email:"pending@example.test",role:"member"}],messagingRegistry:{state:"reserved",stage:"reading_link"}};
+  const html=renderView("admin",state,{authority,embeddedSimplex:true});
+  assert.match(html,/data-form="account-delete" data-id="other"/);
+  assert.doesNotMatch(html,/data-form="account-delete" data-id="owner"/);
+  assert.match(html,/data-form="account-invitation-delete" data-id="invite"/);
+  assert.match(html,/name="confirmEmail"/);
+  assert.match(html,/rattachement au serveur en attente/);
+  assert.match(html,/Lecture du lien existant/);
+  assert.match(html,/Ouvrir \/ synchroniser la discussion/);
+});
