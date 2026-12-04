@@ -31,7 +31,7 @@ La PWA doit permettre de travailler hors ligne puis de synchroniser lorsque le r
 
 ## Répartition des rôles
 
-- **Le Verger du Numérique** édite et documente le logiciel libre.
+- La future coopérative [**Le Verger de l’Utile**](https://verger.lepotager.org/) a vocation à éditer et documenter le logiciel libre. Le projet est actuellement porté par Le Potager du Web.
 - **Le Potager du Web** peut assurer audit, installation, configuration, personnalisation, formation, hébergement et maintenance.
 
 ## Hors périmètre initial

@@ -1,6 +1,6 @@
 # Réunions et décisions — pilote Webxdc
 
-Cette mini-application est le premier module exécutable de Verger Associations, édité par **Le Verger du Numérique**. Elle aide un petit groupe à préparer une réunion, délibérer, consigner une décision et répartir les suites dans une conversation Delta Chat.
+Cette mini-application est le premier module exécutable de Verger Associations, projet libre porté par Le Potager du Web dans le cadre de la future coopérative [**Le Verger de l’Utile**](https://verger.lepotager.org/). Elle aide un petit groupe à préparer une réunion, délibérer, consigner une décision et répartir les suites dans une conversation Delta Chat.
 
 ## Fonctions de la version 0.2
 

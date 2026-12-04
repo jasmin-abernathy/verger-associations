@@ -3,7 +3,7 @@
 ## Décisions établies
 
 - Nom du projet : **Verger Associations**.
-- Éditeur visé : **Le Verger du Numérique**.
+- Éditeur visé : la future coopérative [**Le Verger de l’Utile**](https://verger.lepotager.org/), anciennement envisagée sous le nom « Le Verger du Numérique ». Le projet est actuellement porté par Le Potager du Web ; la coopérative reste à constituer.
 - Services associés possibles : **Le Potager du Web**.
 - Le code du projet est placé sous **GNU AGPL v3, version 3 uniquement (`AGPL-3.0-only`)**.
 - Le dépôt peut être développé publiquement sans secret d’exploitation, donnée personnelle ou information confidentielle de pilote.

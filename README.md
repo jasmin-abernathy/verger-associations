@@ -2,11 +2,11 @@
 
 Suite libre, sobre et **local-first** d’outils numériques destinés aux associations, collectifs, SCOP et SCIC.
 
-> **Statut : v0.4 en préparation.** Le même client local-first vise désormais deux sorties : **PWA web** et **application Android Capacitor**. Le prototype Webxdc v0.2 reste conservé comme référence historique.
+> **Statut : v0.4.0-alpha.1 en développement (non stable).** Le même client local-first vise désormais deux sorties : **PWA web** et **application Android Capacitor**. Le prototype Webxdc v0.2 reste conservé comme référence historique.
 
 ## Positionnement
 
-Le projet est édité par **Le Verger du Numérique**. L’installation, la personnalisation, la formation et la maintenance pourront être proposées par **Le Potager du Web**.
+Verger Associations est un projet libre porté actuellement par **Le Potager du Web**, dans le cadre de la future coopérative [**Le Verger de l’Utile**](https://verger.lepotager.org/), qui reste à constituer. La coopérative a vocation à en assurer l’édition et la documentation ; l’installation, la personnalisation, la formation et la maintenance pourront être proposées par Le Potager du Web. Le site du Verger présente le projet coopératif, et non une instance publique de l’application.
 
 L’objectif est qu’une association puisse utiliser **une seule application**, y compris hors connexion, sans être obligée d’adopter un autre outil de messagerie ou de gestion pour accéder aux fonctions principales.
 
