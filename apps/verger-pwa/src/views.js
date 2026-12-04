@@ -29,7 +29,7 @@ function members(state, context) {
   const archived = archivedRecords(state.members);
   return `${heading("Membres", "Ajoutez une fiche et envoyez son code de première connexion.")}
     <div class="grid-2"><article class="card"><h2>Membres actifs</h2>${list.length ? `<div class="stack">${list.map((m) => `<article class="subcard"><form data-form="member-edit" data-id="${e(m.id)}" class="form"><label>Nom<input name="name" required maxlength="120" value="${e(m.name)}"></label><label>Rôle<input name="role" maxlength="120" value="${e(m.role || "Membre")}"></label><label>Contact facultatif<input name="contact" maxlength="180" value="${e(m.contact || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="members" data-id="${e(m.id)}" data-archived="true">Archiver</button></div></form></article>`).join("")}</div>` : empty("Aucun membre.")}${archivedList("Membres archivés", archived, "members", (m) => m.name)}</article>
-    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer le code</button></form>${invitationNotice(context.authority?.memberInvitation)}</article></div>`;
+    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer l’invitation</button></form>${invitationNotice(context.authority?.memberInvitation)}</article></div>`;
 }
 
 function welcome(state) {
@@ -119,7 +119,9 @@ function consultations(state, context) {
           <p class="muted">Le rôle a déjà été choisi par l’administrateur qui a créé l’invitation.</p>
           <form data-form="account-accept-invite" class="form">
             <label>Code d’invitation<input name="token" required autocomplete="off" value="${e(authority.inviteToken || "")}"></label>
-            <button>Ouvrir mon espace</button>
+            <label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+            <label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+            <button>Activer mon compte</button>
           </form>
         </article>
       </div>
@@ -317,7 +319,7 @@ function admin(state, context) {
     <article class="card"><h2>Demandes d’accès${requests.length ? ` (${requests.length})` : ""}</h2>
       <p class="muted">Seule la présidence peut les valider. L’adresse e-mail déclarée par la personne n’est pas vérifiée automatiquement.</p>
       ${invitationNotice(approval)}
-      ${requests.length ? `<div class="stack">${requests.map(req=>`<div class="subcard"><p><strong>${e(req.email)}</strong> — ${e(req.role === "facilitator" ? "Bureau / fondateurs" : "Bénévoles")}</p>${req.message ? `<p>${e(req.message)}</p>` : ""}<div class="button-row"><form data-form="access-approve"><input type="hidden" name="requestId" value="${e(req.id)}"><button>Approuver</button></form><form data-form="access-reject"><input type="hidden" name="requestId" value="${e(req.id)}"><button class="secondary">Refuser</button></form></div></div>`).join("")}</div>` : '<p>Aucune demande en attente.</p>'}
+      ${requests.length ? `<div class="stack">${requests.map(req=>`<div class="subcard"><p><strong>${e(req.email)}</strong> — ${e(accountRoleLabels[req.role] || req.role)}</p>${req.message ? `<p>${e(req.message)}</p>` : ""}<div class="button-row"><form data-form="access-approve"><input type="hidden" name="requestId" value="${e(req.id)}"><button>${req.role === "administrator" ? "Accorder les droits de présidence" : "Approuver"}</button></form><form data-form="access-reject"><input type="hidden" name="requestId" value="${e(req.id)}"><button class="secondary">Refuser</button></form></div></div>`).join("")}</div>` : '<p>Aucune demande en attente.</p>'}
     </article>
     <p class="warning">Les comptes et consultations sont gérés par le serveur. Les données de gestion restent sur cet appareil sans synchronisation configurée.</p>`;
 }
