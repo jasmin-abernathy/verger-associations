@@ -174,6 +174,38 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/messaging/group",{token:memberToken})).status,403);
     assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:presidentToken,body:{allowed:true}})).status,200);
     assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+
+    // Every account must be visible to its administrators even without a local member record.
+    assert.equal((await request("/accounts")).status,401);
+    assert.equal((await request("/accounts",{token:memberToken})).status,403);
+    const directory=await request("/accounts",{token:presidentToken});
+    assert.equal(directory.status,200);
+    const invitedAccount=directory.data.accounts.find(a=>a.email===payload.email);
+    assert.equal(invitedAccount.id,invited.data.account.id);
+    assert.equal(invitedAccount.memberId,null);
+    assert.equal(invitedAccount.active,true);
+    assert.equal(invitedAccount.needsPassword,false);
+    assert.equal(invitedAccount.role,"facilitator");
+    assert.ok(!JSON.stringify(directory.data).includes("password_hash"));
+    assert.ok(!JSON.stringify(directory.data).includes("token_hash"));
+    assert.ok(directory.data.invitations.some(i=>i.email==="retry@example.test"));
+    const foreignDirectory=await request("/accounts",{token:foreignToken});
+    assert.equal(foreignDirectory.status,200);
+    assert.ok(!foreignDirectory.data.accounts.some(a=>a.id===invitedAccount.id));
+    const rolePath="/accounts/"+invitedAccount.id+"/role";
+    assert.equal((await request(rolePath,{method:"PATCH",token:memberToken,body:{role:"administrator",confirmAdministrator:true}})).status,403);
+    assert.equal((await request(rolePath,{method:"PATCH",token:foreignToken,body:{role:"administrator",confirmAdministrator:true}})).status,404);
+    assert.equal((await request(rolePath,{method:"PATCH",token:presidentToken,body:{role:"administrator"}})).status,400);
+    assert.equal((await request("/accounts/"+firstSession.data.account.id+"/role",{method:"PATCH",token:presidentToken,body:{role:"member"}})).status,409);
+    const oldSession=await login("orga",payload.email);
+    assert.equal((await request(rolePath,{method:"PATCH",token:presidentToken,body:{role:"administrator",confirmAdministrator:true}})).status,200);
+    assert.equal((await request("/session",{token:oldSession})).status,401);
+    const newSession=await login("orga",payload.email);
+    const elevated=await request("/session",{token:newSession});
+    assert.equal(elevated.data.account.id,invitedAccount.id);
+    assert.equal(elevated.data.account.role,"administrator");
+    assert.equal((await request("/accounts",{token:newSession})).status,200);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE entity_id=? AND action='account.role_changed'").get(invitedAccount.id).n,1);
   }finally{
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));
