@@ -74,6 +74,12 @@ export function resendInvitation({ email, role, memberId }) {
 }
 
 export function listAssociationAccounts() { return request("/accounts"); }
+export function deleteAssociationAccount(id, confirmEmail) {
+  return request("/accounts/"+encodeURIComponent(id), {method:"DELETE",body:{confirmEmail}});
+}
+export function deleteAssociationInvitation(id, confirmEmail) {
+  return request("/account-invitations/"+encodeURIComponent(id), {method:"DELETE",body:{confirmEmail}});
+}
 export function changeAssociationAccountRole(id, role, confirmAdministrator = false) {
   return request("/accounts/"+encodeURIComponent(id)+"/role", {method:"PATCH",body:{role,confirmAdministrator}});
 }
