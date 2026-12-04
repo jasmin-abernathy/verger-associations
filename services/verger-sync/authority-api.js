@@ -162,7 +162,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   app.post("/api/v1/access-requests/:id/approve", withSession(db), async (request, response, next) => {
     try {
       const approval = decideAccessRequest(db, request.account, request.params.id, true);
-      response.json({ ...approval, emailed: await deliverInvitation(approval.invitation, approval.email) });
+      const emailed = approval.invitation ? await deliverInvitation(approval.invitation, approval.email) : await sendMail({email:approval.email,subject:"Retrouver votre espace",text:"Votre compte Verger Associations est déjà activé. Connectez-vous avec votre adresse e-mail et votre mot de passe, ou utilisez Mot de passe oublié. Vos droits existants sont inchangés."});
+      response.json({ ...approval, emailed });
     }
     catch(error){next(error);}
   });
@@ -352,13 +353,9 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       if (existing) {
         if (!existing.active) throw new AuthorityError(409, "account_disabled", "Ce compte est désactivé.");
         if (existing.password_hash === "invitation-only") {
-          if (!org.domain) throw new AuthorityError(409, "domain_required", "Le domaine doit être vérifié avant de récupérer le compte.");
-          const delivery = requestPasswordReset(db, {domain:org.domain,email:existing.email}, Date.now(), {replaceExisting:true});
-          if (!delivery) throw new AuthorityError(409, "recovery_unavailable", "Impossible de préparer la récupération du compte.");
-          const emailed = await sendMail({email:delivery.email,subject:"Activer votre compte",text:
-            "Votre compte Verger Associations existe déjà pour " + org.name + " (" + org.domain + "). Pour définir votre mot de passe, choisissez « Mot de passe oublié », puis « J’ai déjà reçu un code ». Saisissez ce code personnel :\r\n\r\n" + delivery.code + "\r\n\r\nCe code expire dans 30 minutes. Ne le communiquez à personne."});
-          if (!emailed) discardUndeliveredReset(db, delivery.code);
-          return response.json({kind:"recovery", emailed});
+          const invitation = transaction(db, () => createInvitation(db, actor, {email:existing.email,role:"member",memberId:request.body?.memberId || null}));
+          const emailed = await deliverInvitation(invitation, existing.email);
+          return response.json({kind:"invitation", emailed, ...(emailed ? {} : {token:invitation.token}), role:invitation.role});
         }
         const emailed = await sendMail({email:existing.email,subject:"Retrouver votre espace",text:
           "Votre compte Verger Associations est déjà activé pour " + org.name + " (" + (org.domain || "") + "). Connectez-vous avec cette adresse et votre mot de passe. Si vous l’avez oublié, utilisez « Mot de passe oublié » dans l’application."});
