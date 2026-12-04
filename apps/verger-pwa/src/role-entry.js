@@ -24,15 +24,23 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
     (error ? '<p role="alert" class="warning">'+e(error)+'</p>' : '') +
     (loading ? '<p class="muted" role="status">Vérification en cours…</p>' : '');
   if (state.view === "presidents") {
-    return prefix + '<p>La présidence et la coprésidence gèrent le premier compte de l’association et les accès de l’équipe.</p><div class="entry-actions"><button type="button" data-action="entry-create">Créer et vérifier l’association</button><button type="button" class="secondary" data-action="entry-login">Se connecter à un espace existant</button>'+home+'</div></article>';
+    return prefix + '<p>La présidence et la coprésidence gèrent le premier compte de l’association et les accès de l’équipe.</p><div class="entry-actions"><button type="button" data-action="entry-create">Créer et vérifier l’association</button><button type="button" class="secondary" data-action="entry-login">Se connecter à un espace existant</button><button type="button" class="secondary" data-action="entry-request">Demander un accès à la présidence</button>'+home+'</div></article>';
   }
-  const domain = '<label>Nom de domaine de l’association<input name="domain" required placeholder="association.fr" autocapitalize="none" spellcheck="false" value="'+e(state.domain || '')+'"></label>';
+  const known = Array.isArray(state.associations) ? state.associations.filter(org => org.domain) : [];
+  const selectedDomain = state.domain || "";
+  const newDomain = known.length && !known.some(org => org.domain === selectedDomain);
+  const domainInput = '<label>Nom de domaine de l’association<input name="newDomain" required placeholder="association.fr" autocapitalize="none" spellcheck="false" value="'+e(newDomain ? selectedDomain : "")+'"></label>';
+  const domain = known.length
+    ? '<label>Association<select name="domain" data-association-select>' + known.map(org =>
+      '<option value="'+e(org.domain)+'"'+(org.domain===selectedDomain?' selected':'')+'>'+e(org.name || org.domain)+'</option>').join("") +
+      '<option value="__new__"'+(newDomain?' selected':'')+'>Autre association…</option></select></label>' + (newDomain ? domainInput : '')
+    : '<label>Nom de domaine de l’association<input name="domain" required placeholder="association.fr" autocapitalize="none" spellcheck="false" value="'+e(selectedDomain)+'"></label>';
   if (state.view === "login") {
-    return prefix + '<p>Connectez-vous avec votre compte personnel. Un rôle plus élevé ne peut pas être obtenu en choisissant un autre accès.</p><form data-form="entry-login" class="form">'+domain+
+    return prefix + '<p>Connectez-vous avec votre compte personnel. Vos droits sont déterminés par le serveur.</p><form data-form="entry-login" class="form">'+domain+
       '<label>Adresse e-mail<input name="email" type="email" autocomplete="username" maxlength="254" value="'+e(state.email || '')+'" required></label>'+
       '<label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label><button>Se connecter</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié ?</button></form>'+
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-accept">J’ai un code d’invitation</button>'+
-      (state.role !== "presidents" ? '<button type="button" class="secondary" data-action="entry-request">Demander un accès</button>' : '')+
+      '<button type="button" class="secondary" data-action="entry-request">Demander un accès</button>'+
       home+'</div></article>';
   }
   if (state.view === "recovery") {
@@ -44,13 +52,13 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
   if (state.view === "request") {
     return prefix +
       (state.requestDone ? '<p role="status">Votre demande a été transmise si l’association dispose d’un espace actif. Après validation par la présidence, vous recevrez votre code personnel de connexion.</p>' :
-      '<p>La demande est destinée à la présidence de l’association. Elle ne crée pas de compte sans validation.</p><form data-form="entry-request" class="form"><label>Code de l’association<input name="joinCode" required maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" value="'+e(state.joinCode || '')+'"></label>'+
+      '<p>La demande est destinée à la présidence de l’association. Elle ne crée pas de compte sans validation. Vous pouvez utiliser le domaine de l’association sans connaître son code.</p><form data-form="entry-request" class="form">'+domain+ '<label>Code de l’association (facultatif)<input name="joinCode" maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" value="'+e(state.joinCode || '')+'"></label>'+
       '<label>Votre adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="254" value="'+e(state.email || '')+'"></label>'+
       '<label>Présentation (facultative)<textarea name="message" rows="3" maxlength="1000" placeholder="Quelques mots pour les responsables"></textarea></label><button>Envoyer ma demande</button></form>')+
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Déjà un compte ? Se connecter</button>'+home+'</div></article>';
   }
   if (state.view === "accept") {
-    return prefix+'<p>Saisissez le code personnel reçu par e-mail ou transmis par la présidence.</p><form data-form="entry-accept" class="form"><label>Code de connexion<input name="token" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="256"></label><button>Ouvrir mon espace</button></form><div class="entry-actions">'+home+'</div></article>';
+    return prefix+'<p>Saisissez votre code personnel et créez votre mot de passe. Il servira à toutes vos prochaines connexions.</p><form data-form="entry-accept" class="form"><label>Code de connexion<input name="token" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="256"></label><label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><button>Activer mon compte</button></form><div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Code déjà utilisé ? Se connecter ou récupérer son mot de passe</button>'+home+'</div></article>';
   }
   return title;
 }
