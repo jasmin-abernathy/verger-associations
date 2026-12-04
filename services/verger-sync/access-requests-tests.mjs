@@ -221,9 +221,9 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/accounts",{token:newSession})).status,200);
     assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE entity_id=? AND action='account.role_changed'").get(invitedAccount.id).n,1);
     // A single canonical invitation for all four roles, including co-presidents and new members.
-    const reader=createAccount(db,{organizationId:"orga",email:"reader@example.test",role:"reader",password:"une-phrase-longue-123"});
-    const readerToken=await login("orga",reader.email);
-    for(const t of [presidentToken,bureauToken,memberToken,newSession,readerToken]){
+    const messagingReader=createAccount(db,{organizationId:"orga",email:"messaging-reader@example.test",role:"reader",password:"une-phrase-longue-123"});
+    const messagingReaderToken=await login("orga",messagingReader.email);
+    for(const t of [presidentToken,bureauToken,memberToken,newSession,messagingReaderToken]){
       const group=await request("/messaging/group",{token:t});
       assert.equal(group.status,200);
       assert.equal(group.data.state,"ready");
