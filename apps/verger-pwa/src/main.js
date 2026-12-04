@@ -66,6 +66,8 @@ import {
   createInvitation as createAccountInvitation,
   resendInvitation,
   listMessagingMembers,
+  listAssociationAccounts,
+  changeAssociationAccountRole,
   setMessagingAccess,
   createPoll as createAuthorityPoll,
   getPoll as getAuthorityPoll,
@@ -118,7 +120,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],accountsError:"",directoryInvitation:null});
   pollRoute = "";
 }
 async function enterAssociation(data) {
@@ -453,6 +455,38 @@ async function handleForm(form) {
     showToast("Fonction réservée aux administrateurs", true);
     return;
   }
+  if (["account-role","account-resend","account-invitation-resend"].includes(type)) {
+    if (!isAdministrator()) return;
+    const actorId = authorityState.account.id;
+    const orgId = authorityState.account.organizationId;
+    const list = type === "account-invitation-resend" ? authorityState.associationInvitations : authorityState.associationAccounts;
+    const target = list?.find(item=>item.id===form.dataset.id);
+    if (!target || target.id === actorId || target.active === false) return;
+    const submit = form.querySelector("button");
+    if (submit.disabled) return;
+    if (type === "account-role") {
+      if (!Object.hasOwn(accountRoleLabels,values.role)) return;
+      if (target.role === values.role) { showToast("Ce rôle est déjà attribué."); return; }
+      if (!confirm("Modifier les droits de "+target.email+" : "+accountRoleLabels[values.role]+" ? "+(values.role==="administrator"?"Cette personne aura accès à toute l’administration. ":"")+"Elle devra se reconnecter.")) return;
+    } else if (!confirm("Envoyer un e-mail à "+target.email+" ?")) return;
+    submit.disabled = true;
+    try {
+      if (type === "account-role") {
+        await changeAssociationAccountRole(target.id,values.role,values.role==="administrator");
+      } else {
+        const data = await resendInvitation({email:target.email,role:target.role,memberId:target.memberId});
+        if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+        authorityState.directoryInvitation={...data,email:target.email};
+        showToast(data.emailed ? "E-mail transmis" : "Échec de l’envoi. Utilisez le code si disponible.",!data.emailed);
+      }
+      if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+      await refreshAssociationAccounts();
+      if (type === "account-role") showToast("Droits de connexion modifiés. Le membre doit se reconnecter.");
+      render();
+    } catch (error) { showToast(authorityMessage(error),true); }
+    finally { submit.disabled=false; }
+    return;
+  }
   if (type === "messaging-access") {
     if (!isAdministrator()) return;
     const allowed = values.allowed === "true";
@@ -507,6 +541,7 @@ async function handleForm(form) {
         else addMember(doc, { ...member, id });
       }, data.emailed ? "Membre invité par e-mail" : "Membre ajouté. Copiez le code pour le lui transmettre.");
       authorityState.memberInvitation = { ...data, email };
+      void refreshAssociationAccounts();
       render();
     } catch (error) {
       showToast(authorityMessage(error), true);
@@ -722,6 +757,31 @@ async function loadAuthority() {
   }
 }
 
+async function refreshAssociationAccounts() {
+  if (!isAdministrator()) return;
+  const actorId=authorityState.account.id;
+  const organizationId=authorityState.account.organizationId;
+  try {
+    const data=await listAssociationAccounts();
+    if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==organizationId) return;
+    const changed=Boolean(authorityState.accountsError) || JSON.stringify(data.accounts)!==JSON.stringify(authorityState.associationAccounts) || JSON.stringify(data.invitations)!==JSON.stringify(authorityState.associationInvitations);
+    authorityState.associationAccounts=data.accounts || [];
+    authorityState.associationInvitations=data.invitations || [];
+    authorityState.accountsError="";
+    if (changed && ["admin","members"].includes(currentView)) render();
+  } catch(error) {
+    if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==organizationId) return;
+    authorityState.accountsError="Impossible d’actualiser les comptes : "+authorityMessage(error);
+    if (["admin","members"].includes(currentView)) render();
+  }
+}
+function checkAssociationAccounts() {
+  if (!document.hidden && navigator.onLine && ["admin","members"].includes(currentView)) void refreshAssociationAccounts();
+}
+window.addEventListener("focus",checkAssociationAccounts);
+document.addEventListener("visibilitychange",checkAssociationAccounts);
+setInterval(checkAssociationAccounts,30000);
+
 async function refreshMessagingMembers() {
   if (!isAdministrator()) return;
   const accountId = authorityState.account.id;
@@ -882,6 +942,7 @@ async function handleAuthorityForm(form, type, values) {
       const data = await approveAssociationAccessRequest(values.requestId);
       authorityState.accessApproval = { email: data.email, token: data.invitation?.token, emailed: data.emailed, kind: data.kind };
       await refreshAccessRequests();
+      void refreshAssociationAccounts();
       showToast(data.emailed ? "Demande approuvée, e-mail envoyé" : data.invitation?.token ? "Demande approuvée. Copiez le code pour le transmettre." : "Demande approuvée, mais l’e-mail n’a pas pu être envoyé.", !data.emailed);
       render();
       return;
@@ -1005,6 +1066,10 @@ async function logOutAuthority() {
   authorityState.accessError = "";
   authorityState.accessApproval = null;
   authorityState.messagingMembers = null;
+  authorityState.associationAccounts = null;
+  authorityState.associationInvitations = [];
+  authorityState.accountsError = "";
+  authorityState.directoryInvitation = null;
   refreshRememberedAssociations();
   entry.view = entry.associations.length ? "login" : "choices";
   currentView = "dashboard";
@@ -1161,6 +1226,7 @@ for (const item of navItems) {
     currentView = item.dataset.view;
     render();
     if (currentView === "admin") checkAccessRequests();
+    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
     document.getElementById("content")?.focus({ preventScroll: true });
   });
 }
@@ -1267,11 +1333,13 @@ document.addEventListener("click", (event) => {
     if (button.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
+    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
     if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
     document.getElementById("content")?.focus({ preventScroll: true });
     return;
   }
+  if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }
   if (action === "refresh-access-requests") { checkAccessRequests(); return; }
   if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
   if (action === "copy-association-code") void copyText(authorityState.organization?.joinCode, "Code de l’association copié");
