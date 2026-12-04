@@ -119,6 +119,7 @@ export function migrateAuthorityDatabase(db) {
   }
   const accountColumns = db.prepare("PRAGMA table_info(accounts)").all().map(row => row.name);
   if (!accountColumns.includes("display_name")) db.exec("ALTER TABLE accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ''");
+  if (!accountColumns.includes("messaging_allowed")) db.exec("ALTER TABLE accounts ADD COLUMN messaging_allowed INTEGER NOT NULL DEFAULT 1 CHECK (messaging_allowed IN (0,1))");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_join_code ON organizations(join_code);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_domain_unique ON organizations(domain);
