@@ -43,8 +43,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   async function deliverInvitation(invitation, email) {
     return sendMail({ email, subject: "Votre code de connexion", text:
-      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », puis collez ce code :\r\n\r\n" +
-      invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois." });
+      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », collez ce code et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
+      invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois. Pour les connexions suivantes, utilisez votre adresse e-mail et votre mot de passe. Si votre code a déjà été utilisé, choisissez Mot de passe oublié." });
   }
 
   const mutationOrigins = [...new Set([...allowedOrigins, ...nativeOrigins])];
