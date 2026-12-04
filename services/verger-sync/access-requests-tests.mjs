@@ -37,7 +37,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/organizations/by-domain/unlisted.fr")).status,404);
     const payload={joinCode,email:"test@asso-aldebaran.fr",role:"facilitator",message:"Membre du bureau"};
     assert.equal((await request("/access-requests",{method:"POST",body:payload,origin:"https://evil.test"})).status,403);
-    assert.equal((await request("/access-requests",{method:"POST",body:{...payload,role:"administrator"}})).status,400);
+    assert.equal((await request("/access-requests",{method:"POST",body:{...payload,role:"invalid"}})).status,400);
     assert.equal((await request("/access-requests",{method:"POST",body:payload})).status,202);
     assert.equal((await request("/access-requests",{method:"POST",body:payload})).status,202);
     assert.equal(Number(db.prepare("SELECT COUNT(*) as n FROM access_requests WHERE organization_id = 'orga'").get().n),1);
@@ -105,6 +105,49 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal(reader.data.account.memberId, "local-123");
     assert.deepEqual((await request("/access-requests",{token:presidentToken})).data.requests,[]);
     assert.deepEqual((await request("/access-requests",{token:foreignToken})).data.requests,[]);
+    const adminRequest = await request("/access-requests",{method:"POST",body:{domain:"asso-aldebaran.fr",email:"newadmin@example.test",role:"administrator"}});
+    assert.equal(adminRequest.status,202);
+    const pending = (await request("/access-requests",{token:presidentToken})).data.requests;
+    assert.equal(pending.length,1);
+    assert.equal(pending[0].role,"administrator");
+    assert.equal((await request("/access-requests/"+pending[0].id+"/approve",{method:"POST",body:{},token:bureauToken})).status,403);
+    assert.equal((await request("/access-requests/"+pending[0].id+"/approve",{method:"POST",body:{},token:presidentToken})).status,200);
+
+    const legacy = createAccount(db,{organizationId:"orga",email:"legacy@example.test",role:"member",invitationOnly:true,memberId:"legacy-member"});
+    const count = db.prepare("SELECT COUNT(*) AS n FROM accounts").get().n;
+    const resend = await request("/invitations/resend",{method:"POST",token:presidentToken,body:{email:"legacy@example.test",role:"administrator"}});
+    assert.equal(resend.status,200);
+    assert.deepEqual(resend.data,{kind:"recovery",emailed:true});
+    const code = emailDeliveries.at(-1).text.match(/[A-Za-z0-9_-]{32}/g).at(-1);
+    assert.equal((await request("/password-reset/complete",{method:"POST",body:{code,password:"une-phrase-longue-123"}})).status,200);
+    assert.ok(await login("orga","legacy@example.test"));
+    assert.equal(db.prepare("SELECT role FROM accounts WHERE id = ?").get(legacy.id).role,"member");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM accounts").get().n,count);
+    assert.equal((await request("/invitations/resend",{method:"POST",token:bureauToken,body:{email:"legacy@example.test"}})).status,403);
+    const oldInvite = await request("/invitations",{method:"POST",token:presidentToken,body:{email:"retry@example.test",role:"reader",memberId:"retry-1"}});
+    const newInvite = await request("/invitations/resend",{method:"POST",token:presidentToken,body:{email:"retry@example.test",role:"administrator",memberId:"wrong"}});
+    assert.equal(newInvite.status,200);
+    assert.equal(newInvite.data.role,"reader");
+    assert.equal((await openInvitation({token:oldInvite.data.token,password:"une-phrase-longue-123"})).status,404);
+
+    const memberToken = await login("orga","legacy@example.test");
+    const device = "12345678-1234-1234-1234-123456789abc";
+    const secondDevice = "87654321-1234-1234-1234-123456789abc";
+    const groupLink = "https://simplex.chat/g/#private-example";
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.state,"missing");
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:memberToken,body:{device}})).status,403);
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device}})).data.canCreate,true);
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device:secondDevice}})).data.canCreate,false);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device,link:groupLink}})).status,200);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device,link:groupLink+"2"}})).status,409);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+    assert.equal((await request("/messaging/group",{token:foreignToken})).data.link,null);
+    assert.equal((await request("/messaging/members",{token:memberToken})).status,403);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:foreignToken,body:{allowed:false}})).status,404);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:presidentToken,body:{allowed:false}})).status,200);
+    assert.equal((await request("/messaging/group",{token:memberToken})).status,403);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:presidentToken,body:{allowed:true}})).status,200);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
   }finally{
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));
