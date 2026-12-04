@@ -20,7 +20,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
       '</section><div class="entry-actions"><button type="button" data-action="entry-accept">J’ai reçu un code de connexion</button></div>';
   }
   const selected = ENTRY_ROLES.find(r => r.key === state.role) || ENTRY_ROLES[0];
-  const prefix = title + '<article class="card entry-form"><h2>'+e(state.view === 'accept' ? 'Connexion par code' : selected.title)+'</h2>' +
+  const prefix = title + '<article class="card entry-form"><h2>'+e(({accept:"Activer mon compte",login:"Connexion",recovery:"Récupérer mon accès",request:"Demander un accès"})[state.view] || selected.title)+'</h2>' +
     (error ? '<p role="alert" class="warning">'+e(error)+'</p>' : '') +
     (loading ? '<p class="muted" role="status">Vérification en cours…</p>' : '');
   if (state.view === "presidents") {
@@ -52,7 +52,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
   if (state.view === "request") {
     return prefix +
       (state.requestDone ? '<p role="status">Votre demande a été transmise si l’association dispose d’un espace actif. Après validation par la présidence, vous recevrez votre code personnel de connexion.</p>' :
-      '<p>La demande est destinée à la présidence de l’association. Elle ne crée pas de compte sans validation. Vous pouvez utiliser le domaine de l’association sans connaître son code.</p><form data-form="entry-request" class="form">'+domain+ '<label>Code de l’association (facultatif)<input name="joinCode" maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" value="'+e(state.joinCode || '')+'"></label>'+
+      '<p>La demande est destinée à la présidence de l’association. Elle ne crée pas de compte sans validation. Vous pouvez utiliser le domaine de l’association sans connaître son code.</p><form data-form="entry-request" class="form"><label>Accès demandé<select name="requestRole">'+ENTRY_ROLES.map(role=>'<option value="'+e(role.serverRole)+'"'+(role.key===state.role?' selected':'')+'>'+e(role.title)+'</option>').join("")+'</select></label>'+domain+ '<label>Code de l’association (facultatif)<input name="joinCode" maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" value="'+e(state.joinCode || '')+'"></label>'+
       '<label>Votre adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="254" value="'+e(state.email || '')+'"></label>'+
       '<label>Présentation (facultative)<textarea name="message" rows="3" maxlength="1000" placeholder="Quelques mots pour les responsables"></textarea></label><button>Envoyer ma demande</button></form>')+
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Déjà un compte ? Se connecter</button>'+home+'</div></article>';
