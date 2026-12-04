@@ -152,6 +152,9 @@ export function migrateAuthorityDatabase(db) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_access_requests_org_status ON access_requests(organization_id, status, created_at);
   `);
+  const messagingColumns = db.prepare("PRAGMA table_info(messaging_groups)").all().map(row=>row.name);
+  if (!messagingColumns.includes("sync_stage")) db.exec("ALTER TABLE messaging_groups ADD COLUMN sync_stage TEXT");
+  if (!messagingColumns.includes("sync_at")) db.exec("ALTER TABLE messaging_groups ADD COLUMN sync_at TEXT");
   // SQLite cannot alter an existing CHECK constraint. Preserve every pending and historical request.
   const accessTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'access_requests'").get();
   if (!accessTable.sql.includes("'administrator'")) {
