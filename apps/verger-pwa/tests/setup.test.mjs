@@ -118,7 +118,8 @@ test("messagerie : présidence invitée à créer le groupe sans code, bénévol
   const admin=renderView("chat",state,{embeddedSimplex:true,authority:{account:{role:"administrator",organizationId:state.organization.id}}});
   const volunteer=renderView("chat",state,{embeddedSimplex:true,authority:{account:{role:"member",organizationId:state.organization.id}}});
   assert.match(admin,/Créer ou ouvrir le groupe/);
-  assert.match(admin,/sans renseigner de lien d’invitation/);
+  assert.match(admin,/invitation sera mise à disposition/);
+  assert.match(volunteer,/Aucun lien à saisir/);
   assert.match(volunteer,/Ouvrir la messagerie/);
   assert.doesNotMatch(volunteer,/Créer ou ouvrir le groupe/);
 });
