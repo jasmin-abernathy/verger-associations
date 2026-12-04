@@ -178,12 +178,11 @@ export function acceptInvitation(db, { token, password, organizationId, createLo
     if (organizationId && invitation.organization_id !== organizationId) {
       fail(409, "different_organization", "Ce code appartient à une autre association que celle de cet appareil.");
     }
-    if (password !== undefined && (typeof password !== "string" || password.length < 12 || password.length > 1024)) {
+    if (typeof password !== "string" || password.length < 12 || password.length > 1024) {
       fail(400, "invalid_password", "Le mot de passe doit contenir entre 12 et 1 024 caractères");
     }
     const account = createAccount(db, {
       organizationId: invitation.organization_id,
-      invitationOnly: password === undefined,
       email: invitation.email,
       password,
       role: invitation.role,
