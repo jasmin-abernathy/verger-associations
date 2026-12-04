@@ -821,6 +821,7 @@ async function handleAuthorityForm(form, type, values) {
       return;
     }
     if (type === "entry-recovery-complete") {
+      if (values.password !== values.passwordConfirm) throw new Error("Les mots de passe ne correspondent pas.");
       await completePasswordRecovery({ code: values.code, password: values.password });
       entry.recoveryRequested = false;
       entry.view = "login";
@@ -1216,9 +1217,11 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "entry-recovery") {
-    const values = new FormData(button.form);
-    entry.domain = selectedDomain(Object.fromEntries(values));
-    entry.email = String(values.get("email") || "").trim();
+    if (button.form) {
+      const values = new FormData(button.form);
+      if (values.has("domain")) entry.domain = selectedDomain(Object.fromEntries(values));
+      if (values.has("email")) entry.email = String(values.get("email") || "").trim();
+    }
     entry.recoveryRequested = false;
     entry.view = "recovery";
     authorityState.error = "";
