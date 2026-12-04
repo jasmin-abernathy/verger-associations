@@ -310,6 +310,7 @@ function admin(state, context) {
       <article class="card"><h2>Paramètres</h2><p>Modules, couleurs, sauvegarde et serveur.</p><button type="button" data-action="open-view" data-view="settings">Ouvrir les réglages</button></article>
     </div>
     ${accountDirectory(state, context)}
+    ${messagingRegistryCard(context)}
     ${context.authority?.organization?.joinCode ? `<article class="card"><h2>Code de l’association</h2><p>Transmettez ce code fixe aux personnes qui souhaitent demander un accès.</p><div class="button-row"><code>${e(context.authority.organization.joinCode)}</code><button class="secondary" type="button" data-action="copy-association-code">Copier le code</button></div></article>` : ""}
     <article class="card"><h2>Demandes d’accès${requests.length ? ` (${requests.length})` : ""}</h2>
       <p class="muted">Seule la présidence peut les valider. L’adresse e-mail déclarée par la personne n’est pas vérifiée automatiquement.</p>
@@ -407,6 +408,14 @@ export const accountRoleLabels = {
   reader: "Lecteur",
   administrator: "Présidence / coprésidence",
 };
+
+function messagingRegistryCard(context) {
+  const registry=context.authority?.messagingRegistry;
+  if (!registry) return "";
+  const ready=registry.state==="ready";
+  const stages={local_group_found:"Groupe retrouvé sur l’appareil",reading_link:"Lecture du lien existant",creating_link:"Préparation du lien d’accès",invalid_link:"Format du lien non reconnu",publishing:"Enregistrement auprès du Verger",link_unavailable:"Lien indisponible sur l’appareil",server_rejected:"Enregistrement refusé par le serveur",network_error:"Connexion momentanément indisponible"};
+  return `<article class="card"><h2>Discussion commune</h2><p role="status">${ready ? "Groupe enregistré : les comptes autorisés peuvent le rejoindre." : registry.state==="reserved" ? "Groupe réservé, rattachement au serveur en attente. Ne recréez pas la discussion." : "Aucun groupe enregistré."}</p>${!ready&&registry.stage ? `<p>Dernière étape : ${e(stages[registry.stage] || "Synchronisation")}</p>` : ""}${context.embeddedSimplex ? '<button type="button" data-action="open-embedded-chat">Ouvrir / synchroniser la discussion</button>' : ""}<button type="button" class="secondary" data-action="refresh-accounts">Actualiser l’état</button></article>`;
+}
 
 function accountDirectory(state, context) {
   const account = context.authority?.account;
