@@ -258,9 +258,34 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   // One canonical group per verified association. A reservation is durable across crashes:
   // another device cannot silently create a replacement while the owner is recovering.
+  function requireMessagingAccess(actor) {
+    if (actor.needsPassword) throw new AuthorityError(403,"activation_required","Activez d’abord votre compte.");
+    const row = db.prepare("SELECT messaging_allowed FROM accounts WHERE id = ? AND organization_id = ? AND active = 1").get(actor.id,actor.organizationId);
+    if (!row?.messaging_allowed) throw new AuthorityError(403,"messaging_excluded","Votre accès à la messagerie a été désactivé par l’association.");
+  }
+  app.get("/api/v1/messaging/members", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Réglages réservés à la présidence.");
+      const members = db.prepare("SELECT id,email,display_name AS displayName,role,messaging_allowed AS allowed FROM accounts WHERE organization_id = ? AND active = 1 ORDER BY email").all(actor.organizationId);
+      response.json({members:members.map(member=>({...member,allowed:Boolean(member.allowed)}))});
+    } catch (error) { next(error); }
+  });
+  app.patch("/api/v1/messaging/members/:id", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Réglages réservés à la présidence.");
+      const { allowed } = request.body || {};
+      if (typeof allowed !== "boolean") throw new AuthorityError(400,"invalid_access","Choisissez un accès valide.");
+      if (request.params.id === actor.id && !allowed) throw new AuthorityError(409,"self_exclusion","Vous ne pouvez pas exclure votre propre compte de la messagerie.");
+      const result = db.prepare("UPDATE accounts SET messaging_allowed = ? WHERE id = ? AND organization_id = ? AND active = 1").run(allowed ? 1 : 0,request.params.id,actor.organizationId);
+      if (!result.changes) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+      response.json({ok:true});
+    } catch (error) { next(error); }
+  });
   app.get("/api/v1/messaging/group", withSession(db), (request, response, next) => {
     try {
-      if (request.account.needsPassword) throw new AuthorityError(403, "activation_required", "Activez d’abord votre compte.");
+      requireMessagingAccess(request.account);
       const row = db.prepare("SELECT group_link FROM messaging_groups WHERE organization_id = ?").get(request.account.organizationId);
       response.json({state: row?.group_link ? "ready" : row ? "reserved" : "missing", link:row?.group_link || null});
     } catch (error) { next(error); }
@@ -270,6 +295,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     try {
       const actor = request.account;
       if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Création réservée à la présidence.");
+      requireMessagingAccess(actor);
       const device = String(request.body?.device || "");
       if (!/^[a-f0-9-]{36}$/i.test(device)) throw new AuthorityError(400,"invalid_device","Identifiant d’appareil invalide.");
       const result = transaction(db, () => {
@@ -285,6 +311,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     try {
       const actor = request.account;
       if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Publication réservée à la présidence.");
+      requireMessagingAccess(actor);
       const device = String(request.body?.device || "");
       const link = request.body?.link;
       if (!/^[a-f0-9-]{36}$/i.test(device) || !validMessagingLink(link)) throw new AuthorityError(400,"invalid_group","Invitation de groupe invalide.");
