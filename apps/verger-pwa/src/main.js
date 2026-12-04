@@ -782,7 +782,7 @@ async function handleAuthorityForm(form, type, values) {
       entry.joinCode = String(values.joinCode || "").trim();
       entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
-      await requestAssociationAccess({ domain: entry.domain, joinCode: entry.joinCode, email: entry.email, role: ENTRY_ROLES.find(role=>role.key===entry.role)?.serverRole || "member", message: values.message });
+      await requestAssociationAccess({ domain: entry.domain, joinCode: entry.joinCode, email: entry.email, role: values.requestRole, message: values.message });
       entry.requestDone = true;
       render();
       return;
