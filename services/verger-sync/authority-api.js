@@ -40,8 +40,18 @@ function validMessagingLink(value) {
     const url = new URL(value);
     const trusted = url.protocol === "https:" && !url.port &&
       (url.hostname === "simplex.chat" || /^smp[0-9]+\.(simplex\.im|simplexonflux\.com)$/.test(url.hostname));
-    return (trusted || (url.protocol === "simplex:" && !url.hostname && !url.port)) &&
-      !url.username && !url.password && ["/g","/g/"].includes(url.pathname) && url.hash.length > 1;
+    if (!(trusted || (url.protocol === "simplex:" && !url.hostname && !url.port)) ||
+      url.username || url.password || url.hash.length <= 1) return false;
+    if (["/g","/g/"].includes(url.pathname)) return true;
+    // Earlier SimpleX group invitations were contact links carrying group metadata.
+    // Do not accept an ordinary personal contact link.
+    if (!["/contact","/contact/"].includes(url.pathname)) return false;
+    const fragment = url.hash.slice(1);
+    const query = fragment.startsWith("/?") ? fragment.slice(2) : fragment.startsWith("?") ? fragment.slice(1) : fragment;
+    const params = new URLSearchParams(query);
+    if (params.getAll("data").length !== 1 || !params.get("smp") || !params.get("v")) return false;
+    const data = JSON.parse(params.get("data"));
+    return typeof data?.groupLinkId === "string" && /^[A-Za-z0-9_=-]{8,256}$/.test(data.groupLinkId);
   } catch { return false; }
 }
 
@@ -358,9 +368,16 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       if (!/^[a-f0-9-]{36}$/i.test(device) || !validMessagingLink(link)) throw new AuthorityError(400,"invalid_group","Invitation de groupe invalide.");
       transaction(db, () => {
         const row = db.prepare("SELECT * FROM messaging_groups WHERE organization_id = ?").get(actor.organizationId);
-        if (!row || row.creation_device !== device) throw new AuthorityError(409,"group_reserved","Le groupe doit être enregistré sur l’appareil qui l’a réservé.");
-        if (row.group_link && row.group_link !== link) throw new AuthorityError(409,"group_exists","Un groupe est déjà associé. Aucun remplacement automatique.");
-        db.prepare("UPDATE messaging_groups SET group_link = ? WHERE organization_id = ?").run(link, actor.organizationId);
+        if (!row) throw new AuthorityError(409,"group_reserved","Réservez d’abord le groupe.");
+        if (row.group_link) {
+          if (row.group_link !== link) throw new AuthorityError(409,"group_exists","Un groupe est déjà associé. Aucun remplacement automatique.");
+          return; // A retry never changes the existing canonical link.
+        }
+        // A second administrator may recover a PRE-EXISTING group when the
+        // original reservation has no published invitation. Creation stays reserved
+        // to the original device; the client must identify the local owner group.
+        if (row.creation_device !== device && request.body?.recoverExisting !== true) throw new AuthorityError(409,"group_reserved","Retrouvez le groupe existant sur son appareil d’origine.");
+        db.prepare("UPDATE messaging_groups SET group_link = ? WHERE organization_id = ? AND group_link IS NULL").run(link, actor.organizationId);
       });
       response.json({state:"ready",link});
     } catch (error) { next(error); }
