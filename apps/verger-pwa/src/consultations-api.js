@@ -155,6 +155,7 @@ async function request(path, {
     method,
     credentials,
     headers,
+    cache: "no-store",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
