@@ -75,17 +75,19 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const openInvitation = body => request("/native/invitations/accept", { method: "POST", body });
     const token = approved.data.invitation.token;
     assert.equal((await openInvitation({ token, organizationId: "orgb" })).status, 409);
-    const invited = await openInvitation({ token });
+    assert.equal((await openInvitation({ token })).status, 400);
+    assert.equal((await openInvitation({ token, password: "trop-court" })).status, 400);
+    const invited = await openInvitation({ token, password: "une-phrase-longue-123" });
     assert.equal(invited.status, 201);
     assert.equal(invited.data.account.role, "facilitator");
     assert.equal(invited.data.account.organizationId, "orga");
-    assert.equal(invited.data.account.needsPassword, true);
+    assert.equal(invited.data.account.needsPassword, false);
     assert.equal(invited.data.organization.logoDataUrl, logoDataUrl);
     assert.equal(invited.data.organization.joinCode, undefined);
     assert.equal((await openInvitation({ token })).status, 404);
     const profile = await request("/account/profile", {
       method: "PATCH", token: invited.data.sessionToken,
-      body: { displayName: "Nouveau membre", password: "une-phrase-longue-123", role: "administrator" },
+      body: { displayName: "Nouveau membre", role: "administrator" },
     });
     assert.equal(profile.status, 200);
     assert.equal(profile.data.account.displayName, "Nouveau membre");
@@ -98,7 +100,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     });
     assert.equal(manual.status, 201);
     assert.equal(emailDeliveries.at(-1).email, "lecteur@example.test");
-    const reader = await openInvitation({ token: manual.data.token });
+    const reader = await openInvitation({ token: manual.data.token, password: "une-phrase-longue-123" });
     assert.equal(reader.data.account.role, "reader");
     assert.equal(reader.data.account.memberId, "local-123");
     assert.deepEqual((await request("/access-requests",{token:presidentToken})).data.requests,[]);
