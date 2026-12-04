@@ -132,6 +132,12 @@ export function migrateAuthorityDatabase(db) {
       created_at TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_verifications_domain ON domain_verifications(domain, expires_at);
+    CREATE TABLE IF NOT EXISTS messaging_groups (
+      organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      creation_device TEXT NOT NULL,
+      group_link TEXT,
+      created_at TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS access_requests (
       id TEXT PRIMARY KEY,
       organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
