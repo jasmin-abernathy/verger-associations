@@ -475,11 +475,9 @@ async function handleForm(form) {
       if (target.role === values.role) { showToast("Ce rôle est déjà attribué."); return; }
       if (!confirm("Modifier les droits de "+target.email+" : "+accountRoleLabels[values.role]+" ? "+(values.role==="administrator"?"Cette personne aura accès à toute l’administration. ":"")+"Elle devra se reconnecter.")) return;
     } else if (isDeletion) {
-      const confirmedEmail = prompt(isInvitation
-        ? "Annuler définitivement cette invitation ? Saisissez son adresse e-mail pour confirmer : "+target.email
-        : "Supprimer définitivement le compte "+target.email+" ? Ses accès et codes seront révoqués. Son adresse pourra être réutilisée. Les fiches locales, les consultations et le groupe de discussion sont conservés. Une personne déjà admise au groupe doit aussi en être retirée si nécessaire. Saisissez son adresse e-mail pour confirmer.");
-      if (confirmedEmail?.trim().toLowerCase() !== target.email.toLowerCase()) {
-        if (confirmedEmail !== null) showToast("Adresse de confirmation incorrecte.",true);
+      const confirmedEmail = String(values.confirmEmail || "").trim().toLowerCase();
+      if (confirmedEmail !== target.email.toLowerCase()) {
+        showToast("Adresse de confirmation incorrecte.",true);
         return;
       }
     } else if (!confirm("Envoyer un e-mail à "+target.email+" ?")) return;
