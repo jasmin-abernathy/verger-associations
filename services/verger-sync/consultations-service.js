@@ -137,12 +137,16 @@ export function createInvitation(db, actor, {
   ttlMs = 1000 * 60 * 60 * 24 * 7,
 }) {
   requireActor(actor);
-  if (actor.role !== "administrator") fail(403, "forbidden", "Seul un administrateur peut inviter des comptes");
+  if (actor.role !== "administrator" || actor.needsPassword) fail(403, "forbidden", "Seul un administrateur peut inviter des comptes");
   requireRole(role);
   email = cleanEmail(email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, "invalid_email", "Adresse e-mail invalide");
-  if (db.prepare("SELECT 1 FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email)) {
-    fail(409, "account_exists", "Un compte existe déjà pour cette adresse");
+  const existing = db.prepare("SELECT * FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email);
+  if (existing) {
+    if (!existing.active) fail(409, "account_disabled", "Ce compte est désactivé.");
+    if (existing.password_hash !== "invitation-only") fail(409, "account_exists", "Ce compte est déjà activé. Utilisez le renvoi d’invitation ou Mot de passe oublié.");
+    role = existing.role;
+    memberId = existing.member_id || memberId;
   }
   const token = randomSecret(32);
   const id = randomUUID();
@@ -171,25 +175,36 @@ export function createInvitation(db, actor, {
 
 export function acceptInvitation(db, { token, password, organizationId, createLoginSession = false }) {
   return transaction(db, () => {
-    const invitation = db.prepare(`SELECT * FROM invitations
-      WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`)
-      .get(hashSecret(String(token || "").trim()), nowIso());
-    if (!invitation) fail(404, "invitation_invalid", "Invitation invalide ou expirée");
-    if (organizationId && invitation.organization_id !== organizationId) {
-      fail(409, "different_organization", "Ce code appartient à une autre association que celle de cet appareil.");
+    const raw = String(token || "").trim();
+    const hash = hashSecret(raw);
+    const invitation = db.prepare("SELECT * FROM invitations WHERE token_hash = ?").get(hash);
+    let recoveryAccount = null;
+    if (!invitation && /^[A-Za-z0-9_-]{32}$/.test(raw)) {
+      // Compatibility with activation mails sent by the previous version:
+      // only an unactivated account may use its password recovery code here.
+      recoveryAccount = db.prepare(`SELECT a.* FROM password_resets r JOIN accounts a ON a.id = r.account_id
+        WHERE r.token_hash = ? AND r.expires_at > ? AND a.active = 1 AND a.password_hash = 'invitation-only'`).get(hash, Date.now());
     }
-    if (typeof password !== "string" || password.length < 12 || password.length > 1024) {
-      fail(400, "invalid_password", "Le mot de passe doit contenir entre 12 et 1 024 caractères");
+    if (!invitation && !recoveryAccount) fail(404, "invitation_invalid", "Code non reconnu ou expiré. Demandez un nouveau code d’activation.");
+    if (invitation?.used_at) fail(404, "invitation_used", "Ce code a déjà été utilisé ou remplacé. Demandez un nouveau code d’activation.");
+    if (invitation && invitation.expires_at <= nowIso()) fail(404, "invitation_expired", "Ce code a expiré. Demandez un nouveau code d’activation.");
+    const orgId = invitation?.organization_id || recoveryAccount.organization_id;
+    if (organizationId && orgId !== organizationId) fail(409, "different_organization", "Ce code appartient à une autre association.");
+    if (typeof password !== "string" || password.length < 12 || password.length > 1024) fail(400, "invalid_password", "Le mot de passe doit contenir entre 12 et 1 024 caractères");
+    const existing = recoveryAccount || db.prepare("SELECT * FROM accounts WHERE organization_id = ? AND email = ?").get(orgId, invitation.email);
+    let account;
+    if (existing) {
+      if (!existing.active || existing.password_hash !== "invitation-only") fail(409, "account_exists", "Ce compte ne peut plus être activé avec ce code. Utilisez Mot de passe oublié.");
+      db.prepare("UPDATE accounts SET password_hash = ?, member_id = COALESCE(member_id, ?) WHERE id = ?")
+        .run(hashPassword(password), invitation?.member_id || null, existing.id);
+      db.prepare("DELETE FROM sessions WHERE account_id = ?").run(existing.id);
+      db.prepare("DELETE FROM password_resets WHERE account_id = ?").run(existing.id);
+      account = getAccountById(db, existing.id);
+    } else {
+      account = createAccount(db, { organizationId: orgId, email: invitation.email, password, role: invitation.role, memberId: invitation.member_id });
     }
-    const account = createAccount(db, {
-      organizationId: invitation.organization_id,
-      email: invitation.email,
-      password,
-      role: invitation.role,
-      memberId: invitation.member_id,
-    });
-    db.prepare("UPDATE invitations SET used_at = ? WHERE id = ?").run(nowIso(), invitation.id);
-    audit(db, account, "invitation.accepted", "invitation", invitation.id, { organizationId: account.organizationId });
+    db.prepare("UPDATE invitations SET used_at = ? WHERE organization_id = ? AND email = ? AND used_at IS NULL").run(nowIso(), orgId, account.email);
+    audit(db, account, "invitation.accepted", "invitation", invitation?.id || account.id, { organizationId: account.organizationId });
     return createLoginSession ? { account, session: createSession(db, account) } : account;
   });
 }
