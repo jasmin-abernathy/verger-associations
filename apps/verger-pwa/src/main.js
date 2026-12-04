@@ -65,6 +65,8 @@ import {
   closePoll as closeAuthorityPoll,
   createInvitation as createAccountInvitation,
   resendInvitation,
+  listMessagingMembers,
+  setMessagingAccess,
   createPoll as createAuthorityPoll,
   getPoll as getAuthorityPoll,
   getPollResults,
@@ -116,7 +118,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null});
   pollRoute = "";
 }
 async function enterAssociation(data) {
@@ -451,6 +453,19 @@ async function handleForm(form) {
     showToast("Fonction réservée aux administrateurs", true);
     return;
   }
+  if (type === "messaging-access") {
+    if (!isAdministrator()) return;
+    const allowed = values.allowed === "true";
+    if (!allowed && !confirm("Bloquer l’accès à la messagerie depuis Verger ? Si cette personne a déjà rejoint le groupe, retirez-la également dans SimpleX.")) return;
+    const orgId = currentDoc().organization.id;
+    try {
+      await setMessagingAccess(form.dataset.id, allowed);
+      if (currentDoc()?.organization?.id !== orgId || !isAdministrator()) return;
+      await refreshMessagingMembers();
+      showToast(allowed ? "Accès rétabli" : "Accès depuis Verger bloqué");
+    } catch (error) { showToast(authorityMessage(error), true); }
+    return;
+  }
   if (type === "member-resend") {
     const member = currentDoc()?.members?.[form.dataset.id];
     if (!member || member.archived) return;
@@ -707,6 +722,14 @@ async function loadAuthority() {
   }
 }
 
+async function refreshMessagingMembers() {
+  if (!isAdministrator()) return;
+  const accountId = authorityState.account.id;
+  const {members} = await listMessagingMembers();
+  if (authorityState.account?.id !== accountId || !isAdministrator()) return;
+  authorityState.messagingMembers = members;
+  render();
+}
 async function refreshAuthorityPolls() {
   if (!authorityState.account) return;
   const data = await listPolls();
@@ -974,6 +997,7 @@ async function logOutAuthority() {
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
   authorityState.accessApproval = null;
+  authorityState.messagingMembers = null;
   refreshRememberedAssociations();
   entry.view = entry.associations.length ? "login" : "choices";
   currentView = "dashboard";
@@ -1221,10 +1245,12 @@ document.addEventListener("click", (event) => {
   if (action === "open-view" && viewAllowed(button.dataset.view)) {
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
+    if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
     document.getElementById("content")?.focus({ preventScroll: true });
     return;
   }
+  if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
   if (action === "copy-association-code") void copyText(authorityState.organization?.joinCode, "Code de l’association copié");
   if (action === "open-embedded-chat" && embeddedSimplex) {
     const org=currentDoc()?.organization;
