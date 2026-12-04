@@ -54,8 +54,8 @@ export async function completeDomainRegistration(payload) {
 export function organizationByDomain(domain) {
   return request("/organizations/by-domain/" + encodeURIComponent(domain), { authenticated: false });
 }
-export function requestAssociationAccess({ joinCode, email, role, message = "" }) {
-  return request("/access-requests", {method:"POST",authenticated:false,body:{joinCode,email,role,message}});
+export function requestAssociationAccess({ domain, joinCode, email, role, message = "" }) {
+  return request("/access-requests", {method:"POST",authenticated:false,body:{domain,...(joinCode ? {joinCode} : {}),email,role,message}});
 }
 export function listAssociationAccessRequests() { return request("/access-requests"); }
 export function approveAssociationAccessRequest(id) {
