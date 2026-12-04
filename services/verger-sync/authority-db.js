@@ -136,7 +136,7 @@ export function migrateAuthorityDatabase(db) {
       id TEXT PRIMARY KEY,
       organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
       email TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('facilitator','member')),
+      role TEXT NOT NULL CHECK (role IN ('administrator','facilitator','member')),
       message TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
       created_at TEXT NOT NULL,
@@ -144,6 +144,29 @@ export function migrateAuthorityDatabase(db) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_access_requests_org_status ON access_requests(organization_id, status, created_at);
   `);
+  // SQLite cannot alter an existing CHECK constraint. Preserve every pending and historical request.
+  const accessTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'access_requests'").get();
+  if (!accessTable.sql.includes("'administrator'")) {
+    transaction(db, () => {
+      db.exec(`
+        CREATE TABLE access_requests_v2 (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          email TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('administrator','facilitator','member')),
+          message TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+          created_at TEXT NOT NULL,
+          resolved_at TEXT
+        ) STRICT;
+        INSERT INTO access_requests_v2 (id, organization_id, email, role, message, status, created_at, resolved_at)
+          SELECT id, organization_id, email, role, message, status, created_at, resolved_at FROM access_requests;
+        DROP TABLE access_requests;
+        ALTER TABLE access_requests_v2 RENAME TO access_requests;
+        CREATE INDEX idx_access_requests_org_status ON access_requests(organization_id, status, created_at);
+      `);
+    });
+  }
   transaction(db, () => {
     for (const { id } of db.prepare("SELECT id FROM organizations WHERE join_code IS NULL").all()) {
       assignOrganizationCode(db, id);
