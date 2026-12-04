@@ -27,6 +27,9 @@ import { addIdea, updateIdea, addResource, updateResource, setEventParticipant, 
 import { exportMeetingMarkdown, importAnyJson } from "./portability.js";
 import {
   STORAGE_KEYS,
+  activateAssociation,
+  rememberAssociation,
+  rememberedAssociations,
   changeDoc,
   currentDoc,
   handle,
@@ -101,7 +104,35 @@ const setup = {
   method: "dns",
   logoDataUrl: /^data:image\/webp;base64,/.test(initialAssociation.logoDataUrl || "") ? initialAssociation.logoDataUrl : "",
 };
-const entry = {view:"choices",role:"volunteer",domain:initialAssociation.domain || "",email:"",requestDone:false};
+rememberAssociation();
+const entry = {view:initialAssociation.domainVerified ? "login" : "choices",role:"volunteer",domain:initialAssociation.domain || "",email:"",requestDone:false,associations:rememberedAssociations()};
+function refreshRememberedAssociations() {
+  rememberAssociation();
+  entry.associations = rememberedAssociations();
+  entry.domain = currentDoc()?.organization?.domain || entry.domain;
+}
+function selectedDomain(values) {
+  return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
+}
+function resetAuthorityView() {
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null});
+  pollRoute = "";
+}
+async function enterAssociation(data) {
+  if (!data.account || !data.organization || data.account.organizationId !== data.organization.id) throw new Error("Compte et association incohérents");
+  try { await activateAssociation(data.organization, render); }
+  catch (error) { try { await logoutAccount(); } catch {} authorityState.account = null; throw error; }
+  resetAuthorityView();
+  authorityState.account = data.account;
+  setup.active = false;
+  entry.view = "inside";
+  entry.role = roleForAccount(data.account);
+  entry.email = data.account.email;
+  refreshRememberedAssociations();
+  currentView = data.account.needsPassword ? "profile" : "dashboard";
+  await applyOrganizationProfile(data.organization);
+  refreshRememberedAssociations();
+}
 let pollRoute = "";
 let installPrompt = null;
 let toastTimer = null;
@@ -290,6 +321,7 @@ async function handleSetupForm(form, type, values) {
       setup.active = false;
       entry.view = "inside";
       authorityState.account = data.account;
+      refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
       void loadAuthority();
@@ -335,6 +367,7 @@ function isAdministrator() {
 }
 
 function viewAllowed(view, state = currentDoc()) {
+  if (authorityState.account?.needsPassword) return view === "profile";
   if (view === "admin") return true;
   if (view === "profile") return Boolean(authorityState.account);
   if (["members", "welcome", "settings"].includes(view)) return isAdministrator();
@@ -345,6 +378,7 @@ function viewAllowed(view, state = currentDoc()) {
 function render() {
   const state = currentDoc();
   if (!state) return;
+  if (authorityState.account?.needsPassword) currentView = "profile";
   const entryVisible = !authorityState.publicMode && !authorityState.account && entry.view !== "inside" && entry.view !== "create";
   const onboarding = !entryVisible && setup.active && !authorityState.publicMode;
   document.documentElement.dataset.entry = String(entryVisible);
@@ -631,10 +665,9 @@ async function loadAuthority() {
       return;
     }
     const session = await getSession();
-    authorityState.account = session.account || null;
-    await applyOrganizationProfile(session.organization);
+    if (session.account) await enterAssociation(session);
+    else authorityState.account = null;
     if (authorityState.account) {
-      entry.view = "inside";
       await refreshAccessRequests();
       const data = await listPolls();
       authorityState.polls = data.polls || [];
@@ -730,7 +763,7 @@ async function handleAuthorityForm(form, type, values) {
   try {
     authorityState.error = "";
     if (type === "entry-recovery-request") {
-      entry.domain = String(values.domain || "").trim();
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
       await requestPasswordRecovery({ domain: entry.domain, email: entry.email });
       entry.recoveryRequested = true;
@@ -747,66 +780,29 @@ async function handleAuthorityForm(form, type, values) {
     }
     if (type === "entry-request") {
       entry.joinCode = String(values.joinCode || "").trim();
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
-      await requestAssociationAccess({ joinCode: entry.joinCode, email: entry.email, role: entry.role === "founders" ? "facilitator" : "member", message: values.message });
+      await requestAssociationAccess({ domain: entry.domain, joinCode: entry.joinCode, email: entry.email, role: ENTRY_ROLES.find(role=>role.key===entry.role)?.serverRole || "member", message: values.message });
       entry.requestDone = true;
       render();
       return;
     }
     if (type === "entry-login") {
-      entry.domain = String(values.domain || "").trim();
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
-      const orgResult = await organizationByDomain(entry.domain);
-      const org = orgResult.organization;
-      const data = await loginAccount({organizationId:org.id,email:entry.email,password:values.password});
-      if (roleForAccount(data.account) !== entry.role) {
-        await logoutAccount();
-        throw new Error("Ce compte appartient à un autre type d’accès. Choisissez la rubrique correspondant à vos droits.");
-      }
-      const existing = currentDoc()?.organization;
-      if (existing?.domainVerified && existing.id !== org.id) {
-        await logoutAccount();
-        throw new Error("Cet appareil est lié à une autre association ; il faut d’abord isoler ses données.");
-      }
-      changeDoc(doc=>{
-        doc.organization.id=org.id;
-        doc.organization.name=data.organization?.name || org.name;
-        if (typeof data.organization?.description === "string") doc.organization.description=data.organization.description;
-        doc.organization.domain=org.domain;
-        doc.organization.domainVerified=true;
-        doc.organization.setupCompleted=true;
-      });
-      setup.active=false;
-      entry.view="inside";
-      authorityState.account=data.account;
-      currentView = data.account.needsPassword ? "profile" : "dashboard";
-      await applyOrganizationProfile(data.organization);
-      await refreshAuthorityPolls();
+      const { organization } = await organizationByDomain(entry.domain);
+      const data = await loginAccount({organizationId:organization.id,email:entry.email,password:values.password});
+      await enterAssociation(data);
+      try { await refreshAuthorityPolls(); } catch {}
       showToast("Compte connecté. Les données de gestion restent sur cet appareil.");
       render();
       return;
     }
     if (type === "entry-accept" || type === "account-accept-invite") {
-      const existing = currentDoc()?.organization;
-      const { account, organization } = await acceptAccountInvitation({
-        token: values.token,
-        organizationId: existing?.domainVerified ? existing.id : undefined,
-      });
-      changeDoc(doc => {
-        doc.organization.id = organization.id;
-        doc.organization.name = organization.name;
-        if (organization.domain) {
-          doc.organization.domain = organization.domain;
-          doc.organization.domainVerified = true;
-        }
-        doc.organization.setupCompleted = true;
-      });
-      authorityState.account = account;
-      entry.view = "inside";
-      setup.active = false;
-      currentView = "dashboard";
-      await applyOrganizationProfile(organization);
-      showToast("Vous êtes connecté. Vous pouvez personnaliser votre profil.");
+      if (values.password !== values.passwordConfirm) throw new Error("Les mots de passe ne correspondent pas.");
+      const data = await acceptAccountInvitation({token:values.token,password:values.password});
+      await enterAssociation(data);
+      showToast("Compte activé. Utilisez désormais votre adresse e-mail et votre mot de passe.");
       render();
       void refreshAuthorityPolls().then(render).catch(() => {});
       return;
@@ -815,6 +811,7 @@ async function handleAuthorityForm(form, type, values) {
     if (type === "account-profile") {
       const data = await updateAccountProfile(values);
       authorityState.account = data.account;
+      currentView = "dashboard";
       showToast("Profil enregistré");
     }
     if (type === "account-login") {
@@ -823,14 +820,14 @@ async function handleAuthorityForm(form, type, values) {
         email: values.email,
         password: values.password,
       });
-      authorityState.account = data.account;
-      authorityState.accountInvitation = null;
-      await applyOrganizationProfile(data.organization);
+      await enterAssociation(data);
       await refreshAuthorityPolls();
       showToast("Connexion réussie");
     }
 
     if (type === "access-approve") {
+      const requested = authorityState.accessRequests.find(item => item.id === values.requestId);
+      if (requested?.role === "administrator" && !confirm("Accorder à cette personne les droits complets de présidence ?")) return;
       const data = await approveAssociationAccessRequest(values.requestId);
       authorityState.accessApproval = { email: data.email, token: data.invitation.token, emailed: data.emailed };
       await refreshAuthorityPolls();
@@ -955,7 +952,8 @@ async function logOutAuthority() {
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
   authorityState.accessApproval = null;
-  entry.view = "choices";
+  refreshRememberedAssociations();
+  entry.view = entry.associations.length ? "login" : "choices";
   currentView = "dashboard";
   pollRoute = "";
   showToast("Déconnecté");
@@ -1065,7 +1063,11 @@ function downloadExport() {
 async function importExport(file) {
   try {
     const data = importAnyJson(await file.text());
+    const orgId = authorityState.account?.organizationId;
+    if (orgId && data.organization?.id !== orgId) throw new Error("Cette sauvegarde appartient à une autre association. Connectez-vous d’abord à celle-ci.");
+    handle.off?.("change", render);
     openImportedDocument(data).on("change", render);
+    refreshRememberedAssociations();
     showToast("Sauvegarde ouverte dans un nouvel espace");
     render();
   } catch (error) {
@@ -1107,6 +1109,13 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.matches?.("[data-association-select]")) {
+    entry.email = String(new FormData(target.form).get("email") || entry.email || "");
+    entry.domain = target.value === "__new__" ? "" : target.value;
+    render();
+    document.querySelector('[name="newDomain"]')?.focus();
+    return;
+  }
   if (target.matches?.("[data-toggle-agenda]")) toggleAgenda(target);
   if (target.matches?.("[data-toggle-action]")) toggleAction(target);
   if (target.matches?.("[data-welcome-step]")) toggleWelcome(target);
@@ -1137,7 +1146,7 @@ document.addEventListener("click", (event) => {
   }
   if (action === "entry-recovery") {
     const values = new FormData(button.form);
-    entry.domain = String(values.get("domain") || "").trim();
+    entry.domain = selectedDomain(Object.fromEntries(values));
     entry.email = String(values.get("email") || "").trim();
     entry.recoveryRequested = false;
     entry.view = "recovery";
@@ -1146,7 +1155,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "entry-login") {entry.view="login";authorityState.error="";render();return;}
-  if (action === "entry-request" && entry.role!=="presidents") {entry.view="request";authorityState.error="";render();return;}
+  if (action === "entry-request") {entry.view="request";authorityState.error="";render();return;}
   if (action === "entry-accept") {entry.view="accept";authorityState.error="";render();return;}
   if (action === "entry-create" && entry.role==="presidents") {
     if (currentDoc()?.organization?.domainVerified) {
