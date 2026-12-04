@@ -1,4 +1,4 @@
-import { transaction } from "./authority-db.js";
+import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
 import express from "express";
 import { startDomainVerification, completeDomainVerification } from "./organization-registration.js";
 import {
@@ -255,6 +255,46 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   app.get("/api/v1/session", withSession(db), (request, response) => {
     response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+  });
+
+  // Authoritative account directory, independent of local Automerge member records.
+  app.get("/api/v1/accounts", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const accounts = db.prepare(`SELECT id,email,display_name AS displayName,role,member_id AS memberId,active,
+        password_hash = 'invitation-only' AS needsPassword,created_at AS createdAt
+        FROM accounts WHERE organization_id = ? ORDER BY email`).all(actor.organizationId)
+        .map(row=>({...row,active:Boolean(row.active),needsPassword:Boolean(row.needsPassword)}));
+      const invitations = db.prepare(`SELECT i.id,i.email,i.role,i.expires_at AS expiresAt,i.member_id AS memberId
+        FROM invitations i LEFT JOIN accounts a ON a.organization_id=i.organization_id AND a.email=i.email
+        WHERE i.organization_id=? AND i.used_at IS NULL AND i.expires_at > ? AND a.id IS NULL
+        ORDER BY i.created_at DESC`).all(actor.organizationId,new Date().toISOString());
+      response.json({accounts,invitations});
+    } catch (error) { next(error); }
+  });
+
+  app.patch("/api/v1/accounts/:id/role", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const role = request.body?.role;
+      if (!ACCOUNT_ROLES.includes(role)) throw new AuthorityError(400,"invalid_role","Rôle de compte invalide.");
+      transaction(db, () => {
+        const target = db.prepare("SELECT id,role,active FROM accounts WHERE id=? AND organization_id=?").get(request.params.id,actor.organizationId);
+        if (!target) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+        if (!target.active) throw new AuthorityError(409,"account_disabled","Ce compte est désactivé.");
+        if (target.role === role) return;
+        if (target.id === actor.id) throw new AuthorityError(409,"self_role_change","Un autre administrateur doit modifier votre propre rôle.");
+        if (role === "administrator" && request.body?.confirmAdministrator !== true) throw new AuthorityError(400,"confirmation_required","Confirmez explicitement l’attribution des droits de présidence.");
+        const stamp = new Date().toISOString();
+        db.prepare("UPDATE accounts SET role=? WHERE id=? AND organization_id=?").run(role,target.id,actor.organizationId);
+        db.prepare("DELETE FROM sessions WHERE account_id=?").run(target.id);
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,details_json,created_at)
+          VALUES (?,?, 'account.role_changed','account',?,?,?)`).run(actor.organizationId,actor.id,target.id,JSON.stringify({from:target.role,to:role}),stamp);
+      });
+      response.json({ok:true});
+    } catch (error) { next(error); }
   });
 
   // One canonical group per verified association. A reservation is durable across crashes:
