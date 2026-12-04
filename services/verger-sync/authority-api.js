@@ -32,6 +32,19 @@ function organizationProfile(db, account) {
   return profile;
 }
 
+// Invitation links are capabilities: only an authenticated organization member may retrieve them.
+// Never put a group link in a public organization lookup or logs.
+function validMessagingLink(value) {
+  if (typeof value !== "string" || !value || value.length > 16384 || /[\s\x00-\x1f]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    const trusted = url.protocol === "https:" && !url.port &&
+      (url.hostname === "simplex.chat" || /^smp[0-9]+\.(simplex\.im|simplexonflux\.com)$/.test(url.hostname));
+    return (trusted || (url.protocol === "simplex:" && !url.hostname && !url.port)) &&
+      !url.username && !url.password && ["/g","/g/"].includes(url.pathname) && url.hash.length > 1;
+  } catch { return false; }
+}
+
 const COOKIE = "verger_session";
 
 export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail }) {
@@ -241,6 +254,48 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   app.get("/api/v1/session", withSession(db), (request, response) => {
     response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+  });
+
+  // One canonical group per verified association. A reservation is durable across crashes:
+  // another device cannot silently create a replacement while the owner is recovering.
+  app.get("/api/v1/messaging/group", withSession(db), (request, response, next) => {
+    try {
+      if (request.account.needsPassword) throw new AuthorityError(403, "activation_required", "Activez d’abord votre compte.");
+      const row = db.prepare("SELECT group_link FROM messaging_groups WHERE organization_id = ?").get(request.account.organizationId);
+      response.json({state: row?.group_link ? "ready" : row ? "reserved" : "missing", link:row?.group_link || null});
+    } catch (error) { next(error); }
+  });
+
+  app.post("/api/v1/messaging/group/reserve", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Création réservée à la présidence.");
+      const device = String(request.body?.device || "");
+      if (!/^[a-f0-9-]{36}$/i.test(device)) throw new AuthorityError(400,"invalid_device","Identifiant d’appareil invalide.");
+      const result = transaction(db, () => {
+        db.prepare("INSERT OR IGNORE INTO messaging_groups (organization_id, creation_device, created_at) VALUES (?, ?, ?)").run(actor.organizationId, device, new Date().toISOString());
+        const row = db.prepare("SELECT * FROM messaging_groups WHERE organization_id = ?").get(actor.organizationId);
+        return {state:row.group_link ? "ready" : "reserved", canCreate:!row.group_link && row.creation_device === device, link:row.group_link || null};
+      });
+      response.json(result);
+    } catch (error) { next(error); }
+  });
+
+  app.put("/api/v1/messaging/group", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Publication réservée à la présidence.");
+      const device = String(request.body?.device || "");
+      const link = request.body?.link;
+      if (!/^[a-f0-9-]{36}$/i.test(device) || !validMessagingLink(link)) throw new AuthorityError(400,"invalid_group","Invitation de groupe invalide.");
+      transaction(db, () => {
+        const row = db.prepare("SELECT * FROM messaging_groups WHERE organization_id = ?").get(actor.organizationId);
+        if (!row || row.creation_device !== device) throw new AuthorityError(409,"group_reserved","Le groupe doit être enregistré sur l’appareil qui l’a réservé.");
+        if (row.group_link && row.group_link !== link) throw new AuthorityError(409,"group_exists","Un groupe est déjà associé. Aucun remplacement automatique.");
+        db.prepare("UPDATE messaging_groups SET group_link = ? WHERE organization_id = ?").run(link, actor.organizationId);
+      });
+      response.json({state:"ready",link});
+    } catch (error) { next(error); }
   });
 
   app.patch("/api/v1/account/profile", withSession(db), (request, response, next) => {
