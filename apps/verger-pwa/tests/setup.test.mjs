@@ -123,3 +123,18 @@ test("messagerie : présidence invitée à créer le groupe sans code, bénévol
   assert.match(volunteer,/Ouvrir la messagerie/);
   assert.doesNotMatch(volunteer,/Créer ou ouvrir le groupe/);
 });
+
+
+test("member role selectors preserve old labels and administration shows activation requests", () => {
+  const state=createInitialState("ALDEBARAN");
+  state.members.one={id:"one",name:"Test",role:"Ancien rôle",contact:"test@example.org"};
+  const context={authority:{account:{role:"administrator",organizationId:state.organization.id},accessRequests:[{id:"request",email:"test@example.org",role:"administrator",existingRole:"facilitator",accountState:"activation"}]}};
+  const members=renderView("members",state,context);
+  assert.match(members, /<select name="role">/);
+  assert.doesNotMatch(members, /<input name="role"/);
+  assert.match(members, /value="Ancien rôle" selected/);
+  const admin=renderView("admin",state,context);
+  assert.match(admin, /Renvoyer le code d’activation/);
+  assert.match(admin, /Actualiser les demandes/);
+  assert.match(admin, /Rôle actuel : Bureau/);
+});
