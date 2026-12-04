@@ -4,9 +4,9 @@ import { AuthorityError, createInvitation } from "./consultations-service.js";
 import { transaction } from "./authority-db.js";
 
 const fail = (status, code, message) => { throw new AuthorityError(status, code, message); };
-const validRoles = new Set(["facilitator", "member"]);
+const validRoles = new Set(["administrator", "facilitator", "member"]);
 function administrator(actor) {
-  if (!actor || actor.role !== "administrator") fail(403, "forbidden", "Accès réservé à la présidence habilitée");
+  if (!actor || actor.role !== "administrator" || actor.needsPassword) fail(403, "forbidden", "Accès réservé à la présidence habilitée");
 }
 export function publicOrganization(db, rawDomain) {
   const domain = normalizeDomain(rawDomain);
@@ -16,7 +16,7 @@ export function publicOrganization(db, rawDomain) {
 }
 export function requestAccess(db, { domain, joinCode, email, role, message = "" }) {
   const requestedRole = String(role || "");
-  if (!validRoles.has(requestedRole)) fail(400, "invalid_role", "Sélectionnez Bénévoles ou Bureau / fondateurs");
+  if (!validRoles.has(requestedRole)) fail(400, "invalid_role", "Sélectionnez Bénévoles, Bureau ou Présidence");
   const cleanedEmail = String(email || "").trim().toLowerCase();
   if (cleanedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
     fail(400, "invalid_email", "Adresse e-mail invalide");
@@ -29,6 +29,7 @@ export function requestAccess(db, { domain, joinCode, email, role, message = "" 
     if (!/^[0-9A-F]{12}$/.test(code)) fail(400, "invalid_join_code", "Saisissez les 12 caractères du code de l’association.");
     org = db.prepare("SELECT id, name FROM organizations WHERE join_code = ? AND domain_verified_at IS NOT NULL").get(code);
     if (!org) fail(404, "invalid_join_code", "Code d’association introuvable. Vérifiez-le auprès des responsables.");
+    if (domain && publicOrganization(db, domain).id !== org.id) fail(400, "different_organization", "Le code et le domaine ne correspondent pas à la même association.");
   } else {
     try { org = publicOrganization(db, domain); }
     catch (err) { if (err?.code === "organization_not_found") return { accepted: true }; throw err; }
