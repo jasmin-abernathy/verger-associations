@@ -769,14 +769,19 @@ async function refreshAccessRequests() {
   const { requests } = await listAssociationAccessRequests();
   if (authorityState.account?.id !== accountId) return;
   const updated = requests || [];
-  const changed = updated.map(item => item.id).join() !== authorityState.accessRequests.map(item => item.id).join();
+  const changed = Boolean(authorityState.accessError) || JSON.stringify(updated) !== JSON.stringify(authorityState.accessRequests);
+  authorityState.accessError = "";
   authorityState.accessRequests = updated;
   renderAccessIndicator();
   if (changed && ["admin", "dashboard"].includes(currentView)) render();
 }
 
 function checkAccessRequests() {
-  if (!document.hidden && navigator.onLine) void refreshAccessRequests().catch(() => {});
+  if (!document.hidden && navigator.onLine && isAdministrator()) void refreshAccessRequests().catch(error => {
+    if (!isAdministrator()) return;
+    authorityState.accessError = "Impossible d’actualiser les demandes : " + authorityMessage(error);
+    if (currentView === "admin") render();
+  });
 }
 window.addEventListener("focus", checkAccessRequests);
 document.addEventListener("visibilitychange", checkAccessRequests);
@@ -872,11 +877,11 @@ async function handleAuthorityForm(form, type, values) {
 
     if (type === "access-approve") {
       const requested = authorityState.accessRequests.find(item => item.id === values.requestId);
-      if (requested?.role === "administrator" && !confirm("Accorder à cette personne les droits complets de présidence ?")) return;
+      if (requested?.role === "administrator" && !requested.existingRole && !confirm("Accorder à cette personne les droits complets de présidence ?")) return;
       const data = await approveAssociationAccessRequest(values.requestId);
-      authorityState.accessApproval = { email: data.email, token: data.invitation.token, emailed: data.emailed };
-      await refreshAuthorityPolls();
-      showToast(data.emailed ? "Demande approuvée et code envoyé" : "Demande approuvée. Copiez le code pour le transmettre.");
+      authorityState.accessApproval = { email: data.email, token: data.invitation?.token, emailed: data.emailed, kind: data.kind };
+      await refreshAccessRequests();
+      showToast(data.emailed ? "Demande approuvée, e-mail envoyé" : data.invitation?.token ? "Demande approuvée. Copiez le code pour le transmettre." : "Demande approuvée, mais l’e-mail n’a pas pu être envoyé.", !data.emailed);
       render();
       return;
     }
@@ -996,6 +1001,7 @@ async function logOutAuthority() {
   authorityState.memberInvitation = null;
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
+  authorityState.accessError = "";
   authorityState.accessApproval = null;
   authorityState.messagingMembers = null;
   refreshRememberedAssociations();
@@ -1153,6 +1159,7 @@ for (const item of navItems) {
     if (item.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = item.dataset.view;
     render();
+    if (currentView === "admin") checkAccessRequests();
     document.getElementById("content")?.focus({ preventScroll: true });
   });
 }
@@ -1262,6 +1269,7 @@ document.addEventListener("click", (event) => {
     document.getElementById("content")?.focus({ preventScroll: true });
     return;
   }
+  if (action === "refresh-access-requests") { checkAccessRequests(); return; }
   if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
   if (action === "copy-association-code") void copyText(authorityState.organization?.joinCode, "Code de l’association copié");
   if (action === "open-embedded-chat" && embeddedSimplex) { openEmbeddedChat(); return; }
