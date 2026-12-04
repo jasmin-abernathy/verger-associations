@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import express from "express";
 import { openAuthorityDatabase } from "./authority-db.js";
-import { createOrganization, createAccount } from "./consultations-service.js";
+import { createOrganization, createAccount, getAccountById, createPoll, saveResponse, closePoll } from "./consultations-service.js";
 import { mountAuthorityApi } from "./authority-api.js";
 
 test("access paths: verified domain, pending request, admin-only invitation and safe role", async () => {
@@ -164,6 +164,13 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/messaging/group/reserve",{method:"POST",token:memberToken,body:{device}})).status,403);
     assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device}})).data.canCreate,true);
     assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device:secondDevice}})).data.canCreate,false);
+    const report={device,stage:"local_group_found"};
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:memberToken,body:report})).status,403);
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:presidentToken,body:report})).status,200);
+    assert.equal((await request("/messaging/group",{token:presidentToken})).data.stage,"local_group_found");
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.state,"reserved");
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.stage,undefined);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,null);
     const otherLink = "https://simplex.chat/g/#another-group";
     const ordinaryContact = "https://simplex.chat/contact#/?v=2-7&smp="+encodeURIComponent("smp://example.test/queue");
     assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device,link:ordinaryContact}})).status,400);
@@ -213,6 +220,62 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal(elevated.data.account.role,"administrator");
     assert.equal((await request("/accounts",{token:newSession})).status,200);
     assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE entity_id=? AND action='account.role_changed'").get(invitedAccount.id).n,1);
+    // A single canonical invitation for all four roles, including co-presidents and new members.
+    const reader=createAccount(db,{organizationId:"orga",email:"reader@example.test",role:"reader",password:"une-phrase-longue-123"});
+    const readerToken=await login("orga",reader.email);
+    for(const t of [presidentToken,bureauToken,memberToken,newSession,readerToken]){
+      const group=await request("/messaging/group",{token:t});
+      assert.equal(group.status,200);
+      assert.equal(group.data.state,"ready");
+      assert.equal(group.data.link,groupLink);
+    }
+    assert.equal((await request("/accounts",{token:presidentToken})).data.messaging.state,"ready");
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:presidentToken,body:{device,stage:"network_error"}})).status,200);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.messaging.stage,"ready");
+    // Delete without touching the common group or an unrelated organization.
+    const deletePath="/accounts/"+invitedAccount.id;
+    const confirmation={confirmEmail:payload.email};
+    assert.equal((await request(deletePath,{method:"DELETE",token:memberToken,body:confirmation})).status,403);
+    assert.equal((await request(deletePath,{method:"DELETE",token:foreignToken,body:confirmation})).status,404);
+    assert.equal((await request(deletePath,{method:"DELETE",token:presidentToken,body:{confirmEmail:"wrong@example.test"}})).status,400);
+    assert.equal((await request("/accounts/"+firstSession.data.account.id,{method:"DELETE",token:presidentToken,body:{confirmEmail:firstSession.data.account.email}})).status,409);
+    const deleted=await request(deletePath,{method:"DELETE",token:presidentToken,body:confirmation});
+    assert.equal(deleted.status,200);
+    assert.equal(deleted.data.historyRetained,false);
+    assert.equal(db.prepare("SELECT 1 FROM accounts WHERE id=?").get(invitedAccount.id),undefined);
+    assert.equal((await request("/session",{token:newSession})).status,401);
+    assert.equal((await request("/messaging/group",{token:newSession})).status,401);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.accounts.some(a=>a.email===payload.email),false);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+    const recreated=await request("/invitations",{method:"POST",token:presidentToken,body:{email:payload.email,role:"administrator"}});
+    assert.equal(recreated.status,201);
+    const activatedAgain=await openInvitation({token:recreated.data.token,password:"une-phrase-longue-123"});
+    assert.equal(activatedAgain.status,201);
+    assert.notEqual(activatedAgain.data.account.id,invitedAccount.id);
+    assert.equal(activatedAgain.data.account.role,"administrator");
+    assert.equal((await request("/messaging/group",{token:await login("orga",payload.email)})).data.link,groupLink);
+    const pendingInvitation=(await request("/accounts",{token:presidentToken})).data.invitations.find(x=>x.email==="retry@example.test");
+    assert.equal((await request("/account-invitations/"+pendingInvitation.id,{method:"DELETE",token:presidentToken,body:{confirmEmail:"retry@example.test"}})).status,200);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.invitations.some(x=>x.email==="retry@example.test"),false);
+    // Retain closed consultation results anonymously; block deletion while voting is ongoing.
+    const voter=createAccount(db,{organizationId:"orga",email:"historical@example.test",role:"member",password:"une-phrase-longue-123"});
+    const owner=getAccountById(db,firstSession.data.account.id);
+    const poll=createPoll(db,owner,{title:"Test",question:"Test ?",options:["Oui","Non"]});
+    const option=db.prepare("SELECT id FROM poll_options WHERE poll_id=? LIMIT 1").get(poll.id);
+    saveResponse(db,voter,poll.id,option.id);
+    const voterDelete={method:"DELETE",token:presidentToken,body:{confirmEmail:voter.email}};
+    assert.equal((await request("/accounts/"+voter.id,voterDelete)).status,409);
+    closePoll(db,owner,poll.id);
+    const archived=await request("/accounts/"+voter.id,voterDelete);
+    assert.equal(archived.status,200);
+    assert.equal(archived.data.historyRetained,true);
+    const historical=db.prepare("SELECT email,active,deleted_at FROM accounts WHERE id=?").get(voter.id);
+    assert.notEqual(historical.email,voter.email);
+    assert.equal(historical.active,0);
+    assert.ok(historical.deleted_at);
+    assert.equal(db.prepare("SELECT count(*) n FROM poll_responses WHERE poll_id=?").get(poll.id).n,1);
+    assert.ok(!(await request("/accounts",{token:presidentToken})).data.accounts.some(x=>x.id===voter.id));
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   }finally{
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));
