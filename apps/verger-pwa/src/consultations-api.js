@@ -69,6 +69,10 @@ export function createInvitation({ email, role, memberId = null }) {
   return request("/invitations", { method: "POST", body: { email, role, memberId: memberId || null } });
 }
 
+export function resendInvitation({ email, role, memberId }) {
+  return request("/invitations/resend", {method:"POST",body:{email,role,memberId}});
+}
+
 export function listPolls() { return request("/polls"); }
 export function getPoll(id) { return request(`/polls/${encodeURIComponent(id)}`); }
 
