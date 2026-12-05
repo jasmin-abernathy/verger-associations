@@ -423,6 +423,7 @@ function render() {
     poll: currentView === "consultations" ? pollRoute : "",
   });
   renderAccessIndicator();
+  syncMessagingIndicator();
   updateConnectionState();
 }
 
@@ -1077,6 +1078,10 @@ async function closeSelectedPoll(id) {
 }
 
 async function logOutAuthority() {
+  messagingUnreadCount = 0;
+  unreadContext = {token:"",organizationId:""};
+  if (embeddedSimplex) window.VergerNative?.setUnreadContext?.("", "");
+  renderMessagingIndicator();
   try { await logoutAccount(); } catch {}
   authorityState.account = null;
   authorityState.polls = [];
@@ -1232,6 +1237,45 @@ function setAccessible(enabled) {
   accessibleButton.textContent = enabled ? "Version standard" : "Version accessible";
   try { localStorage.setItem(STORAGE_KEYS.accessible, String(enabled)); } catch {}
 }
+
+// Only the embedded native engine knows the actual unread count. Keep it
+// ephemeral, scoped to the current signed-in association, and never query
+// the server for message content. Updating badges must not re-render forms.
+let unreadContext = {token:"",organizationId:""};
+let messagingUnreadCount = 0;
+function renderMessagingIndicator() {
+  const count = messagingUnreadCount;
+  for (const button of document.querySelectorAll('button[data-view="chat"],button[data-action="open-embedded-chat"]')) {
+    let badge = button.querySelector(".messaging-unread");
+    if (!count) { badge?.remove(); continue; }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "messaging-unread";
+      button.append(" ", badge);
+    }
+    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.setAttribute("aria-label", count === 1 ? "1 message non lu" : count + " messages non lus");
+  }
+}
+function syncMessagingIndicator() {
+  if (!embeddedSimplex || typeof window.VergerNative?.setUnreadContext !== "function") return;
+  const account = authorityState.account;
+  const org = currentDoc()?.organization;
+  const token = account?.active && !account.needsPassword && account.organizationId === org?.id ? nativeChatSessionToken() : "";
+  const organizationId = token ? org.id : "";
+  if (unreadContext.token !== token || unreadContext.organizationId !== organizationId) {
+    unreadContext = {token,organizationId};
+    messagingUnreadCount = 0;
+    window.VergerNative.setUnreadContext(token, organizationId);
+  }
+  renderMessagingIndicator();
+}
+window.VergerUnreadCount = (organizationId, count) => {
+  if (organizationId !== unreadContext.organizationId || !unreadContext.token ||
+      nativeChatSessionToken() !== unreadContext.token || !Number.isSafeInteger(count) || count < 0) return;
+  messagingUnreadCount = count;
+  renderMessagingIndicator();
+};
 
 function openEmbeddedChat() {
   const org=currentDoc()?.organization;
