@@ -67,6 +67,7 @@ import {
   resendInvitation,
   listMessagingMembers,
   listAssociationAccounts,
+  getOrganizationMemberCount,
   changeAssociationAccountRole,
   deleteAssociationAccount,
   deleteAssociationInvitation,
@@ -124,7 +125,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberCount:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
   pollRoute = "";
 }
 async function enterAssociation(data) {
@@ -140,6 +141,7 @@ async function enterAssociation(data) {
   refreshRememberedAssociations();
   currentView = data.account.needsPassword ? "profile" : "dashboard";
   await applyOrganizationProfile(data.organization);
+  void refreshAssociationMemberCount();
   refreshRememberedAssociations();
   if (isAdministrator()) void refreshAssociationAccounts();
 }
@@ -154,6 +156,7 @@ let authorityState = {
   results: null,
   error: "",
   organization: null,
+  memberCount: null,
   memberInvitation: null,
   accountInvitation: null,
   accessRequests: [],
@@ -219,7 +222,7 @@ window.addEventListener("popstate", (event) => {
       authorityState.results = null;
     }
     render();
-    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     if (screen.poll && !authorityState.selectedPoll) void openAuthorityPoll(screen.poll);
   } finally {
     restoringNavigation = false;
@@ -800,8 +803,32 @@ async function refreshAssociationAccounts() {
     if (["admin","members"].includes(currentView)) render();
   }
 }
+// The aggregate is available to every signed-in role. Keep it separate from
+// the private account list and discard responses after a session change.
+let memberCountRequest = null;
+async function refreshAssociationMemberCount() {
+  const account = authorityState.account;
+  if (!account?.active || account.needsPassword || account.organizationId !== currentDoc()?.organization?.id) return;
+  const token = nativeChatSessionToken();
+  if (memberCountRequest?.account === account && memberCountRequest.token === token) return;
+  const pending = {account, token};
+  memberCountRequest = pending;
+  try {
+    const data = await getOrganizationMemberCount();
+    if (memberCountRequest !== pending || authorityState.account !== account ||
+        token !== nativeChatSessionToken() || data.organizationId !== currentDoc()?.organization?.id) return;
+    if (!Number.isSafeInteger(data.memberCount) || data.memberCount < 0) return;
+    if (authorityState.memberCount !== data.memberCount) {
+      authorityState.memberCount = data.memberCount;
+      if (currentView === "dashboard") render();
+    }
+  } catch { /* Retain the last confirmed count during temporary offline periods. */ }
+  finally { if (memberCountRequest === pending) memberCountRequest = null; }
+}
 function checkAssociationAccounts() {
-  if (!document.hidden && ["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
+  if (document.hidden) return;
+  if (currentView === "dashboard") void refreshAssociationMemberCount();
+  if (["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
 }
 window.addEventListener("focus",checkAssociationAccounts);
 document.addEventListener("visibilitychange",checkAssociationAccounts);
@@ -827,6 +854,7 @@ async function applyOrganizationProfile(profile) {
   const local = currentDoc()?.organization;
   if (!profile || profile.id !== local?.id) return;
   authorityState.organization = profile;
+  if (Number.isSafeInteger(profile.memberCount) && profile.memberCount >= 0) authorityState.memberCount = profile.memberCount;
   if (profile.logoDataUrl === null && local.logoDataUrl && isAdministrator()) {
     try {
       const { organization } = await updateOrganizationLogo(local.logoDataUrl, true);
@@ -1090,6 +1118,7 @@ async function logOutAuthority() {
   authorityState.selectedPoll = null;
   authorityState.results = null;
   authorityState.organization = null;
+  authorityState.memberCount = null;
   authorityState.memberInvitation = null;
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
@@ -1294,7 +1323,7 @@ for (const item of navItems) {
     currentView = item.dataset.view;
     render();
     if (currentView === "admin") checkAccessRequests();
-    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     document.getElementById("content")?.focus({ preventScroll: true });
   });
 }
@@ -1401,7 +1430,7 @@ document.addEventListener("click", (event) => {
     if (button.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
-    if (["admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
     document.getElementById("content")?.focus({ preventScroll: true });

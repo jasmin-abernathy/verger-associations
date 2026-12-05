@@ -74,6 +74,7 @@ export function resendInvitation({ email, role, memberId }) {
 }
 
 export function listAssociationAccounts() { return request("/accounts"); }
+export function getOrganizationMemberCount() { return request("/organization/member-count"); }
 export function deleteAssociationAccount(id, confirmEmail) {
   return request("/accounts/"+encodeURIComponent(id), {method:"DELETE",body:{confirmEmail}});
 }

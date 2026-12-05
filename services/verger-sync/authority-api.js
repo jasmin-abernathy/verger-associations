@@ -26,10 +26,18 @@ import { publicOrganization, requestAccess, listAccessRequests, decideAccessRequ
 
 import { requestPasswordReset, resetPassword, discardUndeliveredReset } from "./password-reset.js";
 
+// Registered active accounts, regardless of permission role. A local member
+// record and its account must not be counted twice, nor should an invitation
+// without an account or a disabled/deleted account increase this total.
+function organizationMemberCount(db, organizationId) {
+  return db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE organization_id=? AND active=1 AND deleted_at IS NULL").get(organizationId).n;
+}
+
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
     logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
+  profile.memberCount = organizationMemberCount(db, account.organizationId);
   return profile;
 }
 
@@ -266,6 +274,16 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   app.get("/api/v1/session", withSession(db), (request, response) => {
     response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+  });
+
+  // All signed-in roles can read the aggregate for their own association.
+  // Never expose the private account directory to non-administrators.
+  app.get("/api/v1/organization/member-count", withSession(db), (request, response, next) => {
+    try {
+      const account = request.account;
+      if (account.needsPassword) throw new AuthorityError(403,"password_required","Définissez d’abord votre mot de passe.");
+      response.json({organizationId:account.organizationId,memberCount:organizationMemberCount(db,account.organizationId)});
+    } catch (error) { next(error); }
   });
 
   // Authoritative account directory, independent of local Automerge member records.

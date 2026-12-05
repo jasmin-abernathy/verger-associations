@@ -187,3 +187,16 @@ test("Administrators can delete accounts or invitations and see the actual group
   assert.match(html,/Lecture du lien existant/);
   assert.match(html,/Ouvrir \/ synchroniser la discussion/);
 });
+
+test("Dashboard counts all registered active roles, without adding local duplicate records",()=>{
+  const state=createInitialState("Association");
+  state.members.local={id:"local",name:"Fiche locale",role:"Membre"};
+  assert.match(renderView("dashboard",state,{authority:{}}),/<strong>1<\/strong><span>membres<\/span>/);
+  for(const role of ["administrator","facilitator","member","reader"]){
+    const account={id:"test",active:true,role,organizationId:state.organization.id};
+    assert.match(renderView("dashboard",state,{authority:{account,memberCount:4}}),/<strong>4<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account,memberCount:0}}),/<strong>0<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account}}),/<strong>—<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account:{...account,organizationId:"another"},memberCount:4}}),/<strong>1<\/strong><span>membres<\/span>/);
+  }
+});

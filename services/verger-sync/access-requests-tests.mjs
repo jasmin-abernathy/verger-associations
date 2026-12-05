@@ -54,6 +54,10 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const presidentToken=await login("orga","presidence@asso-aldebaran.fr");
     const firstSession = await request("/session", { token: presidentToken });
     assert.equal(firstSession.data.organization.joinCode, joinCode);
+    assert.equal(firstSession.data.organization.memberCount,3);
+    assert.equal((await request("/organization/member-count")).status,401);
+    assert.deepEqual((await request("/organization/member-count",{token:bureauToken})).data,{organizationId:"orga",memberCount:3});
+    assert.deepEqual((await request("/organization/member-count",{token:foreignToken})).data,{organizationId:"orgb",memberCount:1});
     const logoDataUrl = "data:image/webp;base64,UklGRg==";
     assert.equal((await request("/organization/logo", { method: "PATCH", token: bureauToken, body: { logoDataUrl } })).status, 403);
     assert.equal((await request("/organization/logo", { method: "PATCH", token: presidentToken, body: { logoDataUrl } })).status, 200);
@@ -223,7 +227,17 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     // A single canonical invitation for all four roles, including co-presidents and new members.
     const messagingReader=createAccount(db,{organizationId:"orga",email:"messaging-reader@example.test",role:"reader",password:"une-phrase-longue-123"});
     const messagingReaderToken=await login("orga",messagingReader.email);
+    const disabled=createAccount(db,{organizationId:"orga",email:"disabled-count@example.test",role:"member",password:"une-phrase-longue-123"});
+    db.prepare("UPDATE accounts SET active=0 WHERE id=?").run(disabled.id);
+    // Verify every permission role is included, not just role=member or
+    // messaging_allowed=1. Pending invitations have no account to count.
+    const expectedCount=db.prepare("SELECT id FROM accounts WHERE organization_id='orga' AND active=1 AND deleted_at IS NULL").all().length;
+    assert.ok(expectedCount>=5);
+    assert.deepEqual(db.prepare("SELECT DISTINCT role FROM accounts WHERE organization_id='orga' AND active=1 ORDER BY role").all().map(row=>row.role),["administrator","facilitator","member","reader"]);
     for(const t of [presidentToken,bureauToken,memberToken,newSession,messagingReaderToken]){
+      const total=await request("/organization/member-count",{token:t});
+      assert.equal(total.status,200);
+      assert.deepEqual(total.data,{organizationId:"orga",memberCount:expectedCount});
       const group=await request("/messaging/group",{token:t});
       assert.equal(group.status,200);
       assert.equal(group.data.state,"ready");
@@ -242,6 +256,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const deleted=await request(deletePath,{method:"DELETE",token:presidentToken,body:confirmation});
     assert.equal(deleted.status,200);
     assert.equal(deleted.data.historyRetained,false);
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount-1);
     assert.equal(db.prepare("SELECT 1 FROM accounts WHERE id=?").get(invitedAccount.id),undefined);
     assert.equal((await request("/session",{token:newSession})).status,401);
     assert.equal((await request("/messaging/group",{token:newSession})).status,401);
@@ -249,10 +264,12 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
     const recreated=await request("/invitations",{method:"POST",token:presidentToken,body:{email:payload.email,role:"administrator"}});
     assert.equal(recreated.status,201);
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount-1);
     const activatedAgain=await openInvitation({token:recreated.data.token,password:"une-phrase-longue-123"});
     assert.equal(activatedAgain.status,201);
     assert.notEqual(activatedAgain.data.account.id,invitedAccount.id);
     assert.equal(activatedAgain.data.account.role,"administrator");
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount);
     assert.equal((await request("/messaging/group",{token:await login("orga",payload.email)})).data.link,groupLink);
     const pendingInvitation=(await request("/accounts",{token:presidentToken})).data.invitations.find(x=>x.email==="retry@example.test");
     assert.equal((await request("/account-invitations/"+pendingInvitation.id,{method:"DELETE",token:presidentToken,body:{confirmEmail:"retry@example.test"}})).status,200);

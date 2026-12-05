@@ -14,12 +14,18 @@ export function renderView(name, state, context) {
 
 function dashboard(state, context) {
   const c = counts(state);
+  const account = context.authority?.account;
+  const signedIn = account?.active && account.organizationId === state.organization?.id;
+  const registeredCount = context.authority?.memberCount;
+  const memberCount = signedIn
+    ? Number.isSafeInteger(registeredCount) && registeredCount >= 0 ? registeredCount : "—"
+    : c.members;
   const nextActions = activeRecords(state.actions).filter((item) => !item.done).slice(0, 5);
   return `${heading("Accueil", "Une vue simple de ce qui demande de l’attention.")}
     ${context.setupNeeded ? '<article class="card"><h2>Votre association n’est pas encore vérifiée</h2><p>Explorez en local ou configurez votre espace avec vérification DNS.</p><button type="button" data-action="setup-resume">Configurer mon association</button></article>' : ""}
     ${context.authority?.account?.needsPassword ? '<article class="card"><p>Choisissez votre nom et un mot de passe pour vos prochaines connexions.</p><button type="button" data-action="open-view" data-view="profile">Personnaliser mon profil</button></article>' : ""}
     ${accessNotice(context)}
-    <div class="stats">${stat(c.members,"membres")}${stat(c.meetings,"réunions")}${stat(c.decisions,"décisions")}${stat(c.openActions,"actions ouvertes")}${stat(c.events,"événements")}${stat(c.volunteerNeeds,"besoins bénévoles")}</div>
+    <div class="stats">${stat(memberCount,"membres")}${stat(c.meetings,"réunions")}${stat(c.decisions,"décisions")}${stat(c.openActions,"actions ouvertes")}${stat(c.events,"événements")}${stat(c.volunteerNeeds,"besoins bénévoles")}</div>
     <div class="grid-2"><article class="card"><h2>À faire</h2>${nextActions.length ? `<ul class="clean-list">${nextActions.map(actionRow).join("")}</ul>` : empty("Aucune action ouverte.")}</article>
     <article class="card"><h2>Principe du Verger</h2><p>Les données sont enregistrées d’abord sur cet appareil. La connexion sert à synchroniser, pas à rendre l’application utilisable.</p><p class="muted">Aucun compte externe, aucune publicité, aucune télémétrie.</p></article></div>`;
 }
