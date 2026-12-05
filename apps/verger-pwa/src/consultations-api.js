@@ -209,7 +209,8 @@ async function request(path, {
   catch { data = {}; }
 
   if (!response.ok) {
-    if (requestToken && response.status === 401 && nativeSessionToken === requestToken)
+    if (requestToken && response.status === 401 && nativeSessionToken === requestToken &&
+        (path === "/session" || data?.error === "authentication_required"))
       await forgetNativeSession(requestToken, true);
     const error = new Error(data?.message || `Erreur HTTP ${response.status}`);
     error.status = response.status;

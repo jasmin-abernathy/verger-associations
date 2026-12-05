@@ -980,7 +980,13 @@ async function handleAuthorityForm(form, type, values) {
     }
 
     if (type === "account-profile") {
+      const passwordChanged = Boolean(values.password || authorityState.account?.needsPassword);
       const data = await updateAccountProfile(values);
+      if (passwordChanged) {
+        await logOutAuthority();
+        showToast("Mot de passe enregistré. Reconnectez-vous avec vos nouveaux identifiants.");
+        return;
+      }
       authorityState.account = data.account;
       currentView = "dashboard";
       showToast("Profil enregistré");

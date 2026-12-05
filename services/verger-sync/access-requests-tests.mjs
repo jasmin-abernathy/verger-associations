@@ -292,6 +292,21 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.ok(historical.deleted_at);
     assert.equal(db.prepare("SELECT count(*) n FROM poll_responses WHERE poll_id=?").get(poll.id).n,1);
     assert.ok(!(await request("/accounts",{token:presidentToken})).data.accounts.some(x=>x.id===voter.id));
+    // A changed password invalidates every prior session, including remembered
+    // sessions on another phone. A display-name edit and incorrect current
+    // password must not revoke a valid session.
+    const changeAccount=createAccount(db,{organizationId:"orga",email:"session-change@example.test",role:"member",password:"une-phrase-longue-123"});
+    const oldA=await login("orga",changeAccount.email);
+    const oldB=await login("orga",changeAccount.email);
+    const profilePath="/account/profile";
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié"}})).status,200);
+    assert.equal((await request("/session",{token:oldB})).status,200);
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié",currentPassword:"incorrect",password:"nouvelle-phrase-longue-123"}})).status,401);
+    assert.equal((await request("/session",{token:oldA})).status,200);
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié",currentPassword:"une-phrase-longue-123",password:"nouvelle-phrase-longue-123"}})).status,200);
+    assert.equal((await request("/session",{token:oldA})).status,401);
+    assert.equal((await request("/session",{token:oldB})).status,401);
+    assert.equal((await request("/native/login",{method:"POST",body:{organizationId:"orga",email:changeAccount.email,password:"nouvelle-phrase-longue-123"}})).status,200);
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   }finally{
     server.closeAllConnections();

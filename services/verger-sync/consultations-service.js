@@ -223,9 +223,17 @@ export function updateAccountProfile(db, account, { displayName, password, curre
     }
     hash = hashPassword(password);
   }
-  db.prepare("UPDATE accounts SET display_name = ?, password_hash = ? WHERE id = ? AND password_hash = ?")
-    .run(name, hash, account.id, existingHash);
-  return getAccountById(db, account.id);
+  return transaction(db, () => {
+    const changed = db.prepare("UPDATE accounts SET display_name = ?, password_hash = ? WHERE id = ? AND password_hash = ?")
+      .run(name, hash, account.id, existingHash);
+    if (!changed.changes) fail(409, "account_changed", "Le compte a changé. Reconnectez-vous.");
+    if (hash !== existingHash) {
+      // A persistent session must not survive a change of credentials.
+      db.prepare("DELETE FROM sessions WHERE account_id=?").run(account.id);
+      db.prepare("DELETE FROM password_resets WHERE account_id=?").run(account.id);
+    }
+    return getAccountById(db, account.id);
+  });
 }
 
 export function createPoll(db, actor, {
