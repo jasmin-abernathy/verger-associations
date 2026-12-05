@@ -96,6 +96,8 @@ const toast = document.getElementById("toast");
 const query = new URLSearchParams(location.search);
 const publicPollId = query.get("publicPoll") || "";
 let currentView = publicPollId ? "consultations" : "dashboard";
+let unreadContext = {token:"",organizationId:""};
+let messagingUnreadCount = 0;
 const initialAssociation = currentDoc()?.organization || {};
 const setup = {
   active: !publicPollId && initialAssociation.setupCompleted !== true,
@@ -1241,8 +1243,6 @@ function setAccessible(enabled) {
 // Only the embedded native engine knows the actual unread count. Keep it
 // ephemeral, scoped to the current signed-in association, and never query
 // the server for message content. Updating badges must not re-render forms.
-let unreadContext = {token:"",organizationId:""};
-let messagingUnreadCount = 0;
 function renderMessagingIndicator() {
   const count = messagingUnreadCount;
   for (const button of document.querySelectorAll('button[data-view="chat"],button[data-action="open-embedded-chat"]')) {
@@ -1251,7 +1251,7 @@ function renderMessagingIndicator() {
     if (!badge) {
       badge = document.createElement("span");
       badge.className = "messaging-unread";
-      button.append(" ", badge);
+      button.append(badge);
     }
     badge.textContent = count > 99 ? "99+" : String(count);
     badge.setAttribute("aria-label", count === 1 ? "1 message non lu" : count + " messages non lus");
