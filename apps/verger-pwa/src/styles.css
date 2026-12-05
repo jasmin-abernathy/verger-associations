@@ -291,3 +291,6 @@ html[data-entry="true"] .app-shell,html[data-setup="true"] .app-shell {display:b
   background: #fff;
   flex-shrink: 0;
 }
+
+/* Native messaging unread badge: never colour alone, clear numeral, high contrast. */
+.messaging-unread { display: inline-flex; align-items: center; justify-content: center; min-width: 1.3rem; min-height: 1.3rem; padding: 0 .28rem; border-radius: 999px; background: #ad2436; color: #fff; font-size: .73rem; font-weight: 700; line-height: 1.3; vertical-align: middle; white-space: nowrap; }
