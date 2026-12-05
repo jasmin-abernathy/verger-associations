@@ -119,6 +119,8 @@ export function migrateAuthorityDatabase(db) {
   }
   const accountColumns = db.prepare("PRAGMA table_info(accounts)").all().map(row => row.name);
   if (!accountColumns.includes("display_name")) db.exec("ALTER TABLE accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ''");
+  if (!accountColumns.includes("deleted_at")) db.exec("ALTER TABLE accounts ADD COLUMN deleted_at TEXT");
+  if (!accountColumns.includes("messaging_allowed")) db.exec("ALTER TABLE accounts ADD COLUMN messaging_allowed INTEGER NOT NULL DEFAULT 1 CHECK (messaging_allowed IN (0,1))");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_join_code ON organizations(join_code);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_domain_unique ON organizations(domain);
@@ -132,11 +134,17 @@ export function migrateAuthorityDatabase(db) {
       created_at TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_verifications_domain ON domain_verifications(domain, expires_at);
+    CREATE TABLE IF NOT EXISTS messaging_groups (
+      organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      creation_device TEXT NOT NULL,
+      group_link TEXT,
+      created_at TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS access_requests (
       id TEXT PRIMARY KEY,
       organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
       email TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('facilitator','member')),
+      role TEXT NOT NULL CHECK (role IN ('administrator','facilitator','member')),
       message TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
       created_at TEXT NOT NULL,
@@ -144,6 +152,32 @@ export function migrateAuthorityDatabase(db) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_access_requests_org_status ON access_requests(organization_id, status, created_at);
   `);
+  const messagingColumns = db.prepare("PRAGMA table_info(messaging_groups)").all().map(row=>row.name);
+  if (!messagingColumns.includes("sync_stage")) db.exec("ALTER TABLE messaging_groups ADD COLUMN sync_stage TEXT");
+  if (!messagingColumns.includes("sync_at")) db.exec("ALTER TABLE messaging_groups ADD COLUMN sync_at TEXT");
+  // SQLite cannot alter an existing CHECK constraint. Preserve every pending and historical request.
+  const accessTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'access_requests'").get();
+  if (!accessTable.sql.includes("'administrator'")) {
+    transaction(db, () => {
+      db.exec(`
+        CREATE TABLE access_requests_v2 (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          email TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('administrator','facilitator','member')),
+          message TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+          created_at TEXT NOT NULL,
+          resolved_at TEXT
+        ) STRICT;
+        INSERT INTO access_requests_v2 (id, organization_id, email, role, message, status, created_at, resolved_at)
+          SELECT id, organization_id, email, role, message, status, created_at, resolved_at FROM access_requests;
+        DROP TABLE access_requests;
+        ALTER TABLE access_requests_v2 RENAME TO access_requests;
+        CREATE INDEX idx_access_requests_org_status ON access_requests(organization_id, status, created_at);
+      `);
+    });
+  }
   transaction(db, () => {
     for (const { id } of db.prepare("SELECT id FROM organizations WHERE join_code IS NULL").all()) {
       assignOrganizationCode(db, id);

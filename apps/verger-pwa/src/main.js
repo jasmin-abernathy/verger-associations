@@ -27,6 +27,9 @@ import { addIdea, updateIdea, addResource, updateResource, setEventParticipant, 
 import { exportMeetingMarkdown, importAnyJson } from "./portability.js";
 import {
   STORAGE_KEYS,
+  activateAssociation,
+  rememberAssociation,
+  rememberedAssociations,
   changeDoc,
   currentDoc,
   handle,
@@ -61,11 +64,20 @@ import {
   cancelPoll as cancelAuthorityPoll,
   closePoll as closeAuthorityPoll,
   createInvitation as createAccountInvitation,
+  resendInvitation,
+  listMessagingMembers,
+  listAssociationAccounts,
+  getOrganizationMemberCount,
+  changeAssociationAccountRole,
+  deleteAssociationAccount,
+  deleteAssociationInvitation,
+  setMessagingAccess,
   createPoll as createAuthorityPoll,
   getPoll as getAuthorityPoll,
   getPollResults,
   getPublicPollResults,
   getSession,
+  canRememberNativeSession,
   nativeChatSessionToken,
   listPolls,
   login as loginAccount,
@@ -86,6 +98,9 @@ const toast = document.getElementById("toast");
 const query = new URLSearchParams(location.search);
 const publicPollId = query.get("publicPoll") || "";
 let currentView = publicPollId ? "consultations" : "dashboard";
+let unreadContext = {token:"",organizationId:""};
+let messagingUnreadCount = 0;
+let restoringSession = !publicPollId && canRememberNativeSession();
 const initialAssociation = currentDoc()?.organization || {};
 const setup = {
   active: !publicPollId && initialAssociation.setupCompleted !== true,
@@ -101,7 +116,37 @@ const setup = {
   method: "dns",
   logoDataUrl: /^data:image\/webp;base64,/.test(initialAssociation.logoDataUrl || "") ? initialAssociation.logoDataUrl : "",
 };
-const entry = {view:"choices",role:"volunteer",domain:initialAssociation.domain || "",email:"",requestDone:false};
+rememberAssociation();
+const entry = {view:initialAssociation.domainVerified ? "login" : "choices",role:"volunteer",domain:initialAssociation.domain || "",email:"",requestDone:false,associations:rememberedAssociations()};
+function refreshRememberedAssociations() {
+  rememberAssociation();
+  entry.associations = rememberedAssociations();
+  entry.domain = currentDoc()?.organization?.domain || entry.domain;
+}
+function selectedDomain(values) {
+  return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
+}
+function resetAuthorityView() {
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberCount:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
+  pollRoute = "";
+}
+async function enterAssociation(data) {
+  if (!data.account || !data.organization || data.account.organizationId !== data.organization.id) throw new Error("Compte et association incohérents");
+  try { await activateAssociation(data.organization, render); }
+  catch (error) { try { await logoutAccount(); } catch {} authorityState.account = null; throw error; }
+  resetAuthorityView();
+  authorityState.account = data.account;
+  setup.active = false;
+  entry.view = "inside";
+  entry.role = roleForAccount(data.account);
+  entry.email = data.account.email;
+  refreshRememberedAssociations();
+  currentView = data.account.needsPassword ? "profile" : "dashboard";
+  await applyOrganizationProfile(data.organization);
+  void refreshAssociationMemberCount();
+  refreshRememberedAssociations();
+  if (isAdministrator()) void refreshAssociationAccounts();
+}
 let pollRoute = "";
 let installPrompt = null;
 let toastTimer = null;
@@ -113,6 +158,7 @@ let authorityState = {
   results: null,
   error: "",
   organization: null,
+  memberCount: null,
   memberInvitation: null,
   accountInvitation: null,
   accessRequests: [],
@@ -178,6 +224,7 @@ window.addEventListener("popstate", (event) => {
       authorityState.results = null;
     }
     render();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     if (screen.poll && !authorityState.selectedPoll) void openAuthorityPoll(screen.poll);
   } finally {
     restoringNavigation = false;
@@ -290,6 +337,7 @@ async function handleSetupForm(form, type, values) {
       setup.active = false;
       entry.view = "inside";
       authorityState.account = data.account;
+      refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
       void loadAuthority();
@@ -323,6 +371,7 @@ function context() {
     nativePlatform,
     platformName,
     embeddedSimplex,
+    rememberSessionAvailable: canRememberNativeSession(),
     authority: authorityState,
     simplexLink: readSimplexLink(localStorage, handle.url),
     setupNeeded: currentDoc()?.organization?.setupCompleted !== true,
@@ -330,12 +379,13 @@ function context() {
 }
 
 function isAdministrator() {
-  return authorityState.account?.role === "administrator" &&
+  return authorityState.account?.role === "administrator" && !authorityState.account.needsPassword &&
     authorityState.account.organizationId === currentDoc()?.organization?.id;
 }
 
 function viewAllowed(view, state = currentDoc()) {
-  if (view === "admin") return true;
+  if (authorityState.account?.needsPassword) return view === "profile";
+  if (view === "admin") return isAdministrator();
   if (view === "profile") return Boolean(authorityState.account);
   if (["members", "welcome", "settings"].includes(view)) return isAdministrator();
   if (["dashboard", "more"].includes(view)) return true;
@@ -345,6 +395,7 @@ function viewAllowed(view, state = currentDoc()) {
 function render() {
   const state = currentDoc();
   if (!state) return;
+  if (authorityState.account?.needsPassword) currentView = "profile";
   const entryVisible = !authorityState.publicMode && !authorityState.account && entry.view !== "inside" && entry.view !== "create";
   const onboarding = !entryVisible && setup.active && !authorityState.publicMode;
   document.documentElement.dataset.entry = String(entryVisible);
@@ -364,7 +415,7 @@ function render() {
     const active = panel.dataset.panel === (entryVisible || onboarding ? "dashboard" : currentView);
     panel.hidden = !active;
     if (active) panel.innerHTML = entryVisible
-      ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading})
+      ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading,rememberSessionAvailable:canRememberNativeSession(),restoringSession,canRetrySession:Boolean(!authorityState.account && nativeChatSessionToken())})
       : onboarding ? renderSetupWizard(setup, getApiBaseUrl()) : renderView(currentView, state, context());
   }
   for (const item of navItems) {
@@ -380,6 +431,7 @@ function render() {
     poll: currentView === "consultations" ? pollRoute : "",
   });
   renderAccessIndicator();
+  syncMessagingIndicator();
   updateConnectionState();
 }
 
@@ -412,8 +464,91 @@ async function handleForm(form) {
     await handleSetupForm(form, type, values);
     return;
   }
-  if (["member", "member-edit", "organization", "sync", "modules", "account-invite"].includes(type) && !isAdministrator()) {
+  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "account-invite"].includes(type) && !isAdministrator()) {
     showToast("Fonction réservée aux administrateurs", true);
+    return;
+  }
+  if (["account-role","account-resend","account-invitation-resend","account-delete","account-invitation-delete"].includes(type)) {
+    if (!isAdministrator()) return;
+    const actorId = authorityState.account.id;
+    const orgId = authorityState.account.organizationId;
+    const isInvitation = type.startsWith("account-invitation-");
+    const isDeletion = type.endsWith("-delete");
+    const list = isInvitation ? authorityState.associationInvitations : authorityState.associationAccounts;
+    const target = list?.find(item=>item.id===form.dataset.id);
+    if (!target || target.id === actorId || (!isDeletion && target.active === false)) return;
+    const submit = form.querySelector("button");
+    if (submit.disabled) return;
+    if (type === "account-role") {
+      if (!Object.hasOwn(accountRoleLabels,values.role)) return;
+      if (target.role === values.role) { showToast("Ce rôle est déjà attribué."); return; }
+      if (!confirm("Modifier les droits de "+target.email+" : "+accountRoleLabels[values.role]+" ? "+(values.role==="administrator"?"Cette personne aura accès à toute l’administration. ":"")+"Elle devra se reconnecter.")) return;
+    } else if (isDeletion) {
+      const confirmedEmail = String(values.confirmEmail || "").trim().toLowerCase();
+      if (confirmedEmail !== target.email.toLowerCase()) {
+        showToast("Adresse de confirmation incorrecte.",true);
+        return;
+      }
+    } else if (!confirm("Envoyer un e-mail à "+target.email+" ?")) return;
+    submit.disabled = true;
+    try {
+      if (type === "account-role") {
+        await changeAssociationAccountRole(target.id,values.role,values.role==="administrator");
+      } else if (isDeletion) {
+        if (isInvitation) await deleteAssociationInvitation(target.id,target.email);
+        else await deleteAssociationAccount(target.id,target.email);
+        if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+        authorityState.directoryInvitation=null;
+        if (isInvitation) authorityState.associationInvitations=authorityState.associationInvitations.filter(item=>item.id!==target.id);
+        else authorityState.associationAccounts=authorityState.associationAccounts.filter(item=>item.id!==target.id);
+        showToast(isInvitation ? "Invitation annulée. Les anciens codes ne sont plus utilisables." : "Compte supprimé. L’adresse e-mail est de nouveau disponible.");
+        void refreshAccessRequests();
+      } else {
+        const data = await resendInvitation({email:target.email,role:target.role,memberId:target.memberId});
+        if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+        authorityState.directoryInvitation={...data,email:target.email};
+        showToast(data.emailed ? "E-mail transmis" : "Échec de l’envoi. Utilisez le code si disponible.",!data.emailed);
+      }
+      if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==orgId) return;
+      await refreshAssociationAccounts();
+      if (type === "account-role") showToast("Droits de connexion modifiés. Le membre doit se reconnecter.");
+      render();
+    } catch (error) { showToast(authorityMessage(error),true); }
+    finally { submit.disabled=false; }
+    return;
+  }
+  if (type === "messaging-access") {
+    if (!isAdministrator()) return;
+    const allowed = values.allowed === "true";
+    if (!allowed && !confirm("Bloquer l’accès à la messagerie depuis Verger ? Si cette personne a déjà rejoint le groupe, retirez-la également dans SimpleX.")) return;
+    const orgId = currentDoc().organization.id;
+    try {
+      await setMessagingAccess(form.dataset.id, allowed);
+      if (currentDoc()?.organization?.id !== orgId || !isAdministrator()) return;
+      await refreshMessagingMembers();
+      showToast(allowed ? "Accès rétabli" : "Accès depuis Verger bloqué");
+    } catch (error) { showToast(authorityMessage(error), true); }
+    return;
+  }
+  if (type === "member-resend") {
+    const member = currentDoc()?.members?.[form.dataset.id];
+    if (!member || member.archived) return;
+    const email = String(member.contact || "").trim().toLowerCase();
+    const role = Object.keys(accountRoleLabels).find(key=>accountRoleLabels[key] === member.role) || "member";
+    if (!confirm("Renvoyer un e-mail à " + email + " ? Les droits d’un compte existant ne seront pas modifiés.")) return;
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    const orgId = currentDoc().organization.id;
+    try {
+      const data = await resendInvitation({email,role,memberId:member.id});
+      if (!isAdministrator() || currentDoc()?.organization?.id !== orgId) return;
+      authorityState.memberInvitation = {...data,email};
+      showToast(data.emailed ? "E-mail transmis au serveur d’envoi" : "Échec de l’envoi. Réessayez ou utilisez le code si disponible.", !data.emailed);
+      render();
+    } catch (error) {
+      showToast(authorityMessage(error), true);
+    } finally { button.disabled = false; }
     return;
   }
   if (type === "member") {
@@ -436,6 +571,7 @@ async function handleForm(form) {
         else addMember(doc, { ...member, id });
       }, data.emailed ? "Membre invité par e-mail" : "Membre ajouté. Copiez le code pour le lui transmettre.");
       authorityState.memberInvitation = { ...data, email };
+      void refreshAssociationAccounts();
       render();
     } catch (error) {
       showToast(authorityMessage(error), true);
@@ -631,10 +767,9 @@ async function loadAuthority() {
       return;
     }
     const session = await getSession();
-    authorityState.account = session.account || null;
-    await applyOrganizationProfile(session.organization);
+    if (session.account) await enterAssociation(session);
+    else authorityState.account = null;
     if (authorityState.account) {
-      entry.view = "inside";
       await refreshAccessRequests();
       const data = await listPolls();
       authorityState.polls = data.polls || [];
@@ -647,11 +782,71 @@ async function loadAuthority() {
   } catch (error) {
     authorityState.error = authorityMessage(error);
   } finally {
+    restoringSession = false;
     authorityState.loading = false;
     render();
   }
 }
 
+async function refreshAssociationAccounts() {
+  if (!isAdministrator()) return;
+  const actorId=authorityState.account.id;
+  const organizationId=authorityState.account.organizationId;
+  try {
+    const data=await listAssociationAccounts();
+    if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==organizationId) return;
+    const changed=Boolean(authorityState.accountsError) || JSON.stringify(data.accounts)!==JSON.stringify(authorityState.associationAccounts) || JSON.stringify(data.invitations)!==JSON.stringify(authorityState.associationInvitations) || JSON.stringify(data.messaging)!==JSON.stringify(authorityState.messagingRegistry);
+    authorityState.associationAccounts=data.accounts || [];
+    authorityState.associationInvitations=data.invitations || [];
+    authorityState.messagingRegistry=data.messaging || null;
+    authorityState.accountsError="";
+    if (changed && ["admin","members"].includes(currentView)) render();
+  } catch(error) {
+    if (!isAdministrator() || authorityState.account.id!==actorId || authorityState.account.organizationId!==organizationId) return;
+    authorityState.accountsError="Impossible d’actualiser les comptes : "+authorityMessage(error);
+    if (["admin","members"].includes(currentView)) render();
+  }
+}
+// The aggregate is available to every signed-in role. Keep it separate from
+// the private account list and discard responses after a session change.
+let memberCountRequest = null;
+async function refreshAssociationMemberCount() {
+  const account = authorityState.account;
+  if (!account?.active || account.needsPassword || account.organizationId !== currentDoc()?.organization?.id) return;
+  const token = nativeChatSessionToken();
+  if (memberCountRequest?.account === account && memberCountRequest.token === token) return;
+  const pending = {account, token};
+  memberCountRequest = pending;
+  try {
+    const data = await getOrganizationMemberCount();
+    if (memberCountRequest !== pending || authorityState.account !== account ||
+        token !== nativeChatSessionToken() || data.organizationId !== currentDoc()?.organization?.id) return;
+    if (!Number.isSafeInteger(data.memberCount) || data.memberCount < 0) return;
+    if (authorityState.memberCount !== data.memberCount) {
+      authorityState.memberCount = data.memberCount;
+      if (currentView === "dashboard") render();
+    }
+  } catch { /* Retain the last confirmed count during temporary offline periods. */ }
+  finally { if (memberCountRequest === pending) memberCountRequest = null; }
+}
+function checkAssociationAccounts() {
+  if (document.hidden) return;
+  if (currentView === "dashboard") void refreshAssociationMemberCount();
+  if (["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
+}
+window.addEventListener("focus",checkAssociationAccounts);
+document.addEventListener("visibilitychange",checkAssociationAccounts);
+window.addEventListener("online",checkAssociationAccounts);
+setInterval(checkAssociationAccounts,15000);
+
+async function refreshMessagingMembers() {
+  if (!isAdministrator()) return;
+  const accountId = authorityState.account.id;
+  const {members} = await listMessagingMembers();
+  if (authorityState.account?.id !== accountId || !isAdministrator()) return;
+  authorityState.messagingMembers = members;
+  render();
+}
 async function refreshAuthorityPolls() {
   if (!authorityState.account) return;
   const data = await listPolls();
@@ -663,6 +858,7 @@ async function applyOrganizationProfile(profile) {
   const local = currentDoc()?.organization;
   if (!profile || profile.id !== local?.id) return;
   authorityState.organization = profile;
+  if (Number.isSafeInteger(profile.memberCount) && profile.memberCount >= 0) authorityState.memberCount = profile.memberCount;
   if (profile.logoDataUrl === null && local.logoDataUrl && isAdministrator()) {
     try {
       const { organization } = await updateOrganizationLogo(local.logoDataUrl, true);
@@ -691,14 +887,19 @@ async function refreshAccessRequests() {
   const { requests } = await listAssociationAccessRequests();
   if (authorityState.account?.id !== accountId) return;
   const updated = requests || [];
-  const changed = updated.map(item => item.id).join() !== authorityState.accessRequests.map(item => item.id).join();
+  const changed = Boolean(authorityState.accessError) || JSON.stringify(updated) !== JSON.stringify(authorityState.accessRequests);
+  authorityState.accessError = "";
   authorityState.accessRequests = updated;
   renderAccessIndicator();
   if (changed && ["admin", "dashboard"].includes(currentView)) render();
 }
 
 function checkAccessRequests() {
-  if (!document.hidden && navigator.onLine) void refreshAccessRequests().catch(() => {});
+  if (!document.hidden && navigator.onLine && isAdministrator()) void refreshAccessRequests().catch(error => {
+    if (!isAdministrator()) return;
+    authorityState.accessError = "Impossible d’actualiser les demandes : " + authorityMessage(error);
+    if (currentView === "admin") render();
+  });
 }
 window.addEventListener("focus", checkAccessRequests);
 document.addEventListener("visibilitychange", checkAccessRequests);
@@ -730,7 +931,7 @@ async function handleAuthorityForm(form, type, values) {
   try {
     authorityState.error = "";
     if (type === "entry-recovery-request") {
-      entry.domain = String(values.domain || "").trim();
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
       await requestPasswordRecovery({ domain: entry.domain, email: entry.email });
       entry.recoveryRequested = true;
@@ -738,6 +939,7 @@ async function handleAuthorityForm(form, type, values) {
       return;
     }
     if (type === "entry-recovery-complete") {
+      if (values.password !== values.passwordConfirm) throw new Error("Les mots de passe ne correspondent pas.");
       await completePasswordRecovery({ code: values.code, password: values.password });
       entry.recoveryRequested = false;
       entry.view = "login";
@@ -747,74 +949,46 @@ async function handleAuthorityForm(form, type, values) {
     }
     if (type === "entry-request") {
       entry.joinCode = String(values.joinCode || "").trim();
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
-      await requestAssociationAccess({ joinCode: entry.joinCode, email: entry.email, role: entry.role === "founders" ? "facilitator" : "member", message: values.message });
+      await requestAssociationAccess({ domain: entry.domain, joinCode: entry.joinCode, email: entry.email, role: values.requestRole, message: values.message });
       entry.requestDone = true;
       render();
       return;
     }
     if (type === "entry-login") {
-      entry.domain = String(values.domain || "").trim();
+      entry.rememberSession = values.rememberSession === "yes";
+      entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
-      const orgResult = await organizationByDomain(entry.domain);
-      const org = orgResult.organization;
-      const data = await loginAccount({organizationId:org.id,email:entry.email,password:values.password});
-      if (roleForAccount(data.account) !== entry.role) {
-        await logoutAccount();
-        throw new Error("Ce compte appartient à un autre type d’accès. Choisissez la rubrique correspondant à vos droits.");
-      }
-      const existing = currentDoc()?.organization;
-      if (existing?.domainVerified && existing.id !== org.id) {
-        await logoutAccount();
-        throw new Error("Cet appareil est lié à une autre association ; il faut d’abord isoler ses données.");
-      }
-      changeDoc(doc=>{
-        doc.organization.id=org.id;
-        doc.organization.name=data.organization?.name || org.name;
-        if (typeof data.organization?.description === "string") doc.organization.description=data.organization.description;
-        doc.organization.domain=org.domain;
-        doc.organization.domainVerified=true;
-        doc.organization.setupCompleted=true;
-      });
-      setup.active=false;
-      entry.view="inside";
-      authorityState.account=data.account;
-      currentView = data.account.needsPassword ? "profile" : "dashboard";
-      await applyOrganizationProfile(data.organization);
-      await refreshAuthorityPolls();
-      showToast("Compte connecté. Les données de gestion restent sur cet appareil.");
+      const { organization } = await organizationByDomain(entry.domain);
+      const data = await loginAccount({organizationId:organization.id,email:entry.email,password:values.password,rememberSession:entry.rememberSession});
+      await enterAssociation(data);
+      try { await refreshAuthorityPolls(); } catch {}
+      showToast(entry.rememberSession && !data.sessionRemembered ? "Connecté, mais la session n’a pas pu être mémorisée." : "Compte connecté.",entry.rememberSession && !data.sessionRemembered);
       render();
       return;
     }
     if (type === "entry-accept" || type === "account-accept-invite") {
-      const existing = currentDoc()?.organization;
-      const { account, organization } = await acceptAccountInvitation({
-        token: values.token,
-        organizationId: existing?.domainVerified ? existing.id : undefined,
-      });
-      changeDoc(doc => {
-        doc.organization.id = organization.id;
-        doc.organization.name = organization.name;
-        if (organization.domain) {
-          doc.organization.domain = organization.domain;
-          doc.organization.domainVerified = true;
-        }
-        doc.organization.setupCompleted = true;
-      });
-      authorityState.account = account;
-      entry.view = "inside";
-      setup.active = false;
-      currentView = "dashboard";
-      await applyOrganizationProfile(organization);
-      showToast("Vous êtes connecté. Vous pouvez personnaliser votre profil.");
+      if (values.password !== values.passwordConfirm) throw new Error("Les mots de passe ne correspondent pas.");
+      entry.rememberSession = values.rememberSession === "yes";
+      const data = await acceptAccountInvitation({token:values.token,password:values.password,rememberSession:entry.rememberSession});
+      await enterAssociation(data);
+      showToast(entry.rememberSession && !data.sessionRemembered ? "Compte activé, mais la session n’a pas pu être mémorisée." : "Compte activé.",entry.rememberSession && !data.sessionRemembered);
       render();
       void refreshAuthorityPolls().then(render).catch(() => {});
       return;
     }
 
     if (type === "account-profile") {
+      const passwordChanged = Boolean(values.password || authorityState.account?.needsPassword);
       const data = await updateAccountProfile(values);
+      if (passwordChanged) {
+        await logOutAuthority();
+        showToast("Mot de passe enregistré. Reconnectez-vous avec vos nouveaux identifiants.");
+        return;
+      }
       authorityState.account = data.account;
+      currentView = "dashboard";
       showToast("Profil enregistré");
     }
     if (type === "account-login") {
@@ -822,19 +996,21 @@ async function handleAuthorityForm(form, type, values) {
         organizationId: currentDoc().organization.id,
         email: values.email,
         password: values.password,
+        rememberSession: values.rememberSession === "yes",
       });
-      authorityState.account = data.account;
-      authorityState.accountInvitation = null;
-      await applyOrganizationProfile(data.organization);
+      await enterAssociation(data);
       await refreshAuthorityPolls();
-      showToast("Connexion réussie");
+      showToast(values.rememberSession === "yes" && !data.sessionRemembered ? "Connecté, mais la session n’a pas pu être mémorisée." : "Connexion réussie",values.rememberSession === "yes" && !data.sessionRemembered);
     }
 
     if (type === "access-approve") {
+      const requested = authorityState.accessRequests.find(item => item.id === values.requestId);
+      if (requested?.role === "administrator" && !requested.existingRole && !confirm("Accorder à cette personne les droits complets de présidence ?")) return;
       const data = await approveAssociationAccessRequest(values.requestId);
-      authorityState.accessApproval = { email: data.email, token: data.invitation.token, emailed: data.emailed };
-      await refreshAuthorityPolls();
-      showToast(data.emailed ? "Demande approuvée et code envoyé" : "Demande approuvée. Copiez le code pour le transmettre.");
+      authorityState.accessApproval = { email: data.email, token: data.invitation?.token, emailed: data.emailed, kind: data.kind };
+      await refreshAccessRequests();
+      void refreshAssociationAccounts();
+      showToast(data.emailed ? "Demande approuvée, e-mail envoyé" : data.invitation?.token ? "Demande approuvée. Copiez le code pour le transmettre." : "Demande approuvée, mais l’e-mail n’a pas pu être envoyé.", !data.emailed);
       render();
       return;
     }
@@ -945,17 +1121,30 @@ async function closeSelectedPoll(id) {
 }
 
 async function logOutAuthority() {
+  messagingUnreadCount = 0;
+  unreadContext = {token:"",organizationId:""};
+  if (embeddedSimplex) window.VergerNative?.setUnreadContext?.("", "");
+  renderMessagingIndicator();
   try { await logoutAccount(); } catch {}
   authorityState.account = null;
   authorityState.polls = [];
   authorityState.selectedPoll = null;
   authorityState.results = null;
   authorityState.organization = null;
+  authorityState.memberCount = null;
   authorityState.memberInvitation = null;
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
+  authorityState.accessError = "";
   authorityState.accessApproval = null;
-  entry.view = "choices";
+  authorityState.messagingMembers = null;
+  authorityState.associationAccounts = null;
+  authorityState.associationInvitations = [];
+  authorityState.messagingRegistry = null;
+  authorityState.accountsError = "";
+  authorityState.directoryInvitation = null;
+  refreshRememberedAssociations();
+  entry.view = entry.associations.length ? "login" : "choices";
   currentView = "dashboard";
   pollRoute = "";
   showToast("Déconnecté");
@@ -1065,7 +1254,11 @@ function downloadExport() {
 async function importExport(file) {
   try {
     const data = importAnyJson(await file.text());
+    const orgId = authorityState.account?.organizationId;
+    if (orgId && data.organization?.id !== orgId) throw new Error("Cette sauvegarde appartient à une autre association. Connectez-vous d’abord à celle-ci.");
+    handle.off?.("change", render);
     openImportedDocument(data).on("change", render);
+    refreshRememberedAssociations();
     showToast("Sauvegarde ouverte dans un nouvel espace");
     render();
   } catch (error) {
@@ -1089,11 +1282,61 @@ function setAccessible(enabled) {
   try { localStorage.setItem(STORAGE_KEYS.accessible, String(enabled)); } catch {}
 }
 
+// Only the embedded native engine knows the actual unread count. Keep it
+// ephemeral, scoped to the current signed-in association, and never query
+// the server for message content. Updating badges must not re-render forms.
+function renderMessagingIndicator() {
+  const count = messagingUnreadCount;
+  for (const button of document.querySelectorAll('button[data-view="chat"],button[data-action="open-embedded-chat"]')) {
+    let badge = button.querySelector(".messaging-unread");
+    if (!count) { badge?.remove(); continue; }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "messaging-unread";
+      button.append(badge);
+    }
+    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.setAttribute("aria-label", count === 1 ? "1 message non lu" : count + " messages non lus");
+  }
+}
+function syncMessagingIndicator() {
+  if (!embeddedSimplex || typeof window.VergerNative?.setUnreadContext !== "function") return;
+  const account = authorityState.account;
+  const org = currentDoc()?.organization;
+  const token = account?.active && !account.needsPassword && account.organizationId === org?.id ? nativeChatSessionToken() : "";
+  const organizationId = token ? org.id : "";
+  if (unreadContext.token !== token || unreadContext.organizationId !== organizationId) {
+    unreadContext = {token,organizationId};
+    messagingUnreadCount = 0;
+    window.VergerNative.setUnreadContext(token, organizationId);
+  }
+  renderMessagingIndicator();
+}
+window.VergerUnreadCount = (organizationId, count) => {
+  if (organizationId !== unreadContext.organizationId || !unreadContext.token ||
+      nativeChatSessionToken() !== unreadContext.token || !Number.isSafeInteger(count) || count < 0) return;
+  messagingUnreadCount = count;
+  renderMessagingIndicator();
+};
+
+function openEmbeddedChat() {
+  const org=currentDoc()?.organization;
+  const account=authorityState.account;
+  const token=nativeChatSessionToken();
+  if (!account || account.needsPassword || !token || !org?.domainVerified || account.organizationId!==org.id) {
+    showToast("Connectez-vous à votre association avant d’ouvrir la messagerie.",true);
+    return;
+  }
+  window.VergerNative.openChat(token, org.id, org.themeColor || "#315f3a");
+}
 for (const item of navItems) {
   item.addEventListener("click", () => {
     if (setup.active || !viewAllowed(item.dataset.view)) return;
+    if (item.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = item.dataset.view;
     render();
+    if (currentView === "admin") checkAccessRequests();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     document.getElementById("content")?.focus({ preventScroll: true });
   });
 }
@@ -1107,6 +1350,13 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.matches?.("[data-association-select]")) {
+    entry.email = String(new FormData(target.form).get("email") || entry.email || "");
+    entry.domain = target.value === "__new__" ? "" : target.value;
+    render();
+    document.querySelector('[name="newDomain"]')?.focus();
+    return;
+  }
   if (target.matches?.("[data-toggle-agenda]")) toggleAgenda(target);
   if (target.matches?.("[data-toggle-action]")) toggleAction(target);
   if (target.matches?.("[data-welcome-step]")) toggleWelcome(target);
@@ -1135,18 +1385,28 @@ document.addEventListener("click", (event) => {
     entry.view=entry.role==="presidents"?"presidents":"login";
     authorityState.error=""; entry.requestDone=false; render(); return;
   }
+  if (action === "entry-recovery-code") {
+    entry.recoveryRequested = true;
+    entry.view = "recovery";
+    authorityState.error = "";
+    render();
+    return;
+  }
   if (action === "entry-recovery") {
-    const values = new FormData(button.form);
-    entry.domain = String(values.get("domain") || "").trim();
-    entry.email = String(values.get("email") || "").trim();
+    if (button.form) {
+      const values = new FormData(button.form);
+      if (values.has("domain")) entry.domain = selectedDomain(Object.fromEntries(values));
+      if (values.has("email")) entry.email = String(values.get("email") || "").trim();
+    }
     entry.recoveryRequested = false;
     entry.view = "recovery";
     authorityState.error = "";
     render();
     return;
   }
+  if (action === "entry-restore-session") { if (!authorityState.loading) void loadAuthority(); return; }
   if (action === "entry-login") {entry.view="login";authorityState.error="";render();return;}
-  if (action === "entry-request" && entry.role!=="presidents") {entry.view="request";authorityState.error="";render();return;}
+  if (action === "entry-request") {entry.view="request";authorityState.error="";render();return;}
   if (action === "entry-accept") {entry.view="accept";authorityState.error="";render();return;}
   if (action === "entry-create" && entry.role==="presidents") {
     if (currentDoc()?.organization?.domainVerified) {
@@ -1181,24 +1441,20 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "open-view" && viewAllowed(button.dataset.view)) {
+    if (button.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
+    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
     document.getElementById("content")?.focus({ preventScroll: true });
     return;
   }
+  if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }
+  if (action === "refresh-access-requests") { checkAccessRequests(); return; }
+  if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
   if (action === "copy-association-code") void copyText(authorityState.organization?.joinCode, "Code de l’association copié");
-  if (action === "open-embedded-chat" && embeddedSimplex) {
-    const org=currentDoc()?.organization;
-    const account=authorityState.account;
-    const token=nativeChatSessionToken();
-    if (!account || !token || !org?.domainVerified || account.organizationId!==org.id) {
-      showToast("Connectez-vous à votre association avant d'ouvrir la messagerie.",true);
-      return;
-    }
-    window.VergerNative.openChat(token, org.id, org.themeColor || "#315f3a");
-    return;
-  }
+  if (action === "open-embedded-chat" && embeddedSimplex) { openEmbeddedChat(); return; }
   if (action === "copy-simplex-link") void copyText(readSimplexLink(localStorage, handle.url), "Lien SimpleX copié");
   if (action === "toggle-volunteer") toggleVolunteer(button);
   if (action === "remove-volunteer") updateParticipants("volunteer", button.dataset.id, button.dataset.memberId, false);
@@ -1247,6 +1503,18 @@ installButton.addEventListener("click", async () => {
   installButton.hidden = true;
 });
 window.addEventListener("appinstalled", () => { installButton.hidden = true; showToast("Verger Associations installé"); });
+window.addEventListener("verger-session-invalidated", () => {
+  if (!authorityState.account) return;
+  resetAuthorityView();
+  authorityState.account = null;
+  entry.view = "login";
+  authorityState.error = "Session terminée. Reconnectez-vous.";
+  currentView = "dashboard";
+  render();
+});
+window.addEventListener("online", () => {
+  if (!authorityState.account && nativeChatSessionToken() && !authorityState.loading && !publicPollId) void loadAuthority();
+});
 window.addEventListener("online", updateConnectionState);
 window.addEventListener("offline", updateConnectionState);
 window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", render);

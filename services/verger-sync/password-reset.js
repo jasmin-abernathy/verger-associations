@@ -5,12 +5,13 @@ import { AuthorityError } from "./consultations-service.js";
 import { normalizeDomain } from "./organization-registration.js";
 
 const lifetime = 30 * 60 * 1000;
+const resendDelay = 60 * 1000;
 const emailPattern = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const invalidReset = () => new AuthorityError(400, "invalid_reset", "Code invalide ou expiré");
 
 export function sendResetEmail(from, { email, code }) {
-  return sendVergerEmail(from, { email, subject: "Code de recuperation", text:
-    "Saisissez ce code dans l'application Verger Associations :\r\n\r\n" + code + "\r\n\r\nCe code expire dans 30 minutes." });
+  return sendVergerEmail(from, { email, subject: "Recuperer votre acces", text:
+    "Dans Verger Associations, choisissez « Mot de passe oublié / premier mot de passe », puis « J’ai déjà reçu un code ». Saisissez ce code personnel pour définir votre nouveau mot de passe :\r\n\r\n" + code + "\r\n\r\nCe code expire dans 30 minutes et ne peut servir qu’une fois. Utilisez le dernier code reçu. Aucune intervention de la présidence n’est nécessaire. Si vous n’avez pas demandé ce code, ignorez cet e-mail." });
 }
 
 export function sendVergerEmail(from, { email, subject, text }) {
@@ -32,7 +33,7 @@ export function sendVergerEmail(from, { email, subject, text }) {
   });
 }
 
-export function requestPasswordReset(db, { domain, email }, now = Date.now()) {
+export function requestPasswordReset(db, { domain, email }, now = Date.now(), { replaceExisting = false } = {}) {
   const address = String(email || "").trim().toLowerCase();
   if (address.length > 254 || !emailPattern.test(address)) return null;
   const code = randomSecret(24);
@@ -41,13 +42,18 @@ export function requestPasswordReset(db, { domain, email }, now = Date.now()) {
       WHERE o.domain = ? AND o.domain_verified_at IS NOT NULL AND a.email = ? AND a.active = 1`)
       .get(normalizeDomain(domain), address);
     if (!account) return null;
-    // Keep a still-valid message usable instead of invalidating it on every request.
+    // Suppress rapid repeats but allow a replacement after one minute even if the old code
+    // has not expired. Otherwise a lost email blocks recovery for the full thirty minutes.
     const result = db.prepare(`INSERT INTO password_resets (account_id, token_hash, expires_at)
       VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE
       SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
-      WHERE password_resets.expires_at <= ?`).run(account.id, hashSecret(code), now + lifetime, now);
+      WHERE password_resets.expires_at <= ? OR ? = 1`).run(account.id, hashSecret(code), now + lifetime, now + lifetime - resendDelay, replaceExisting ? 1 : 0);
     return result.changes ? { email: account.email, code } : null;
   });
+}
+
+export function discardUndeliveredReset(db, code) {
+  db.prepare("DELETE FROM password_resets WHERE token_hash = ?").run(hashSecret(code));
 }
 
 export function resetPassword(db, { code, password }, now = Date.now()) {
@@ -57,11 +63,12 @@ export function resetPassword(db, { code, password }, now = Date.now()) {
     throw new AuthorityError(400, "invalid_password", "Le mot de passe doit contenir entre 12 et 1 024 caractères");
   }
   transaction(db, () => {
-    const row = db.prepare(`SELECT r.account_id FROM password_resets r JOIN accounts a ON a.id = r.account_id
+    const row = db.prepare(`SELECT r.account_id, a.organization_id, a.email FROM password_resets r JOIN accounts a ON a.id = r.account_id
       WHERE r.token_hash = ? AND r.expires_at > ? AND a.active = 1`).get(hashSecret(token), now);
     if (!row) throw invalidReset();
     db.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(hashPassword(password), row.account_id);
     db.prepare("DELETE FROM password_resets WHERE account_id = ?").run(row.account_id);
     db.prepare("DELETE FROM sessions WHERE account_id = ?").run(row.account_id);
+    db.prepare("UPDATE invitations SET used_at = ? WHERE organization_id = ? AND email = ? AND used_at IS NULL").run(new Date(now).toISOString(), row.organization_id, row.email);
   });
 }

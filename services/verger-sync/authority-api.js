@@ -1,4 +1,5 @@
-import { transaction } from "./authority-db.js";
+import { randomUUID } from "node:crypto";
+import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
 import express from "express";
 import { startDomainVerification, completeDomainVerification } from "./organization-registration.js";
 import {
@@ -23,13 +24,44 @@ import {
 import { parseCookies } from "./authority-security.js";
 import { publicOrganization, requestAccess, listAccessRequests, decideAccessRequest } from "./access-requests.js";
 
-import { requestPasswordReset, resetPassword } from "./password-reset.js";
+import { requestPasswordReset, resetPassword, discardUndeliveredReset } from "./password-reset.js";
+
+// Registered active accounts, regardless of permission role. A local member
+// record and its account must not be counted twice, nor should an invitation
+// without an account or a disabled/deleted account increase this total.
+function organizationMemberCount(db, organizationId) {
+  return db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE organization_id=? AND active=1 AND deleted_at IS NULL").get(organizationId).n;
+}
 
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
     logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
+  profile.memberCount = organizationMemberCount(db, account.organizationId);
   return profile;
+}
+
+// Invitation links are capabilities: only an authenticated organization member may retrieve them.
+// Never put a group link in a public organization lookup or logs.
+function validMessagingLink(value) {
+  if (typeof value !== "string" || !value || value.length > 16384 || /[\s\x00-\x1f]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    const trusted = url.protocol === "https:" && !url.port &&
+      (url.hostname === "simplex.chat" || /^smp[0-9]+\.(simplex\.im|simplexonflux\.com)$/.test(url.hostname));
+    if (!(trusted || (url.protocol === "simplex:" && !url.hostname && !url.port)) ||
+      url.username || url.password || url.hash.length <= 1) return false;
+    if (["/g","/g/"].includes(url.pathname)) return true;
+    // Earlier SimpleX group invitations were contact links carrying group metadata.
+    // Do not accept an ordinary personal contact link.
+    if (!["/contact","/contact/"].includes(url.pathname)) return false;
+    const fragment = url.hash.slice(1);
+    const query = fragment.startsWith("/?") ? fragment.slice(2) : fragment.startsWith("?") ? fragment.slice(1) : fragment;
+    const params = new URLSearchParams(query);
+    if (params.getAll("data").length !== 1 || !params.get("smp") || !params.get("v")) return false;
+    const data = JSON.parse(params.get("data"));
+    return typeof data?.groupLinkId === "string" && /^[A-Za-z0-9_=-]{8,256}$/.test(data.groupLinkId);
+  } catch { return false; }
 }
 
 const COOKIE = "verger_session";
@@ -43,8 +75,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   async function deliverInvitation(invitation, email) {
     return sendMail({ email, subject: "Votre code de connexion", text:
-      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », puis collez ce code :\r\n\r\n" +
-      invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois." });
+      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », collez ce code et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
+      invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois. Pour les connexions suivantes, utilisez votre adresse e-mail et votre mot de passe. Si votre code a déjà été utilisé, choisissez Mot de passe oublié." });
   }
 
   const mutationOrigins = [...new Set([...allowedOrigins, ...nativeOrigins])];
@@ -149,7 +181,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   app.post("/api/v1/access-requests/:id/approve", withSession(db), async (request, response, next) => {
     try {
       const approval = decideAccessRequest(db, request.account, request.params.id, true);
-      response.json({ ...approval, emailed: await deliverInvitation(approval.invitation, approval.email) });
+      const emailed = approval.invitation ? await deliverInvitation(approval.invitation, approval.email) : await sendMail({email:approval.email,subject:"Retrouver votre espace",text:"Votre compte Verger Associations est déjà activé. Connectez-vous avec votre adresse e-mail et votre mot de passe, ou utilisez Mot de passe oublié. Vos droits existants sont inchangés."});
+      response.json({ ...approval, emailed });
     }
     catch(error){next(error);}
   });
@@ -201,6 +234,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const delivery = requestPasswordReset(db, request.body || {});
       response.status(202).json({ accepted: true });
       if (delivery) Promise.resolve().then(() => deliverPasswordReset(delivery)).catch(() => {
+        discardUndeliveredReset(db, delivery.code);
         console.error("Verger password reset email delivery failed");
       });
     } catch (error) { next(error); }
@@ -242,6 +276,208 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     response.json({ account: request.account, organization: organizationProfile(db, request.account) });
   });
 
+  // All signed-in roles can read the aggregate for their own association.
+  // Never expose the private account directory to non-administrators.
+  app.get("/api/v1/organization/member-count", withSession(db), (request, response, next) => {
+    try {
+      const account = request.account;
+      if (account.needsPassword) throw new AuthorityError(403,"password_required","Définissez d’abord votre mot de passe.");
+      response.json({organizationId:account.organizationId,memberCount:organizationMemberCount(db,account.organizationId)});
+    } catch (error) { next(error); }
+  });
+
+  // Authoritative account directory, independent of local Automerge member records.
+  app.get("/api/v1/accounts", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const accounts = db.prepare(`SELECT id,email,display_name AS displayName,role,member_id AS memberId,active,
+        password_hash = 'invitation-only' AS needsPassword,created_at AS createdAt
+        FROM accounts WHERE organization_id = ? AND deleted_at IS NULL ORDER BY email`).all(actor.organizationId)
+        .map(row=>({...row,active:Boolean(row.active),needsPassword:Boolean(row.needsPassword)}));
+      const invitations = db.prepare(`SELECT i.id,i.email,i.role,i.expires_at AS expiresAt,i.member_id AS memberId
+        FROM invitations i LEFT JOIN accounts a ON a.organization_id=i.organization_id AND a.email=i.email
+        WHERE i.organization_id=? AND i.used_at IS NULL AND i.expires_at > ? AND a.id IS NULL
+        ORDER BY i.created_at DESC`).all(actor.organizationId,new Date().toISOString());
+      const messaging = db.prepare("SELECT CASE WHEN group_link IS NULL THEN 'reserved' ELSE 'ready' END AS state,sync_stage AS stage,sync_at AS updatedAt FROM messaging_groups WHERE organization_id=?").get(actor.organizationId) || {state:"missing"};
+      response.json({accounts,invitations,messaging});
+    } catch (error) { next(error); }
+  });
+
+  app.patch("/api/v1/accounts/:id/role", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const role = request.body?.role;
+      if (!ACCOUNT_ROLES.includes(role)) throw new AuthorityError(400,"invalid_role","Rôle de compte invalide.");
+      transaction(db, () => {
+        const target = db.prepare("SELECT id,role,active FROM accounts WHERE id=? AND organization_id=? AND deleted_at IS NULL").get(request.params.id,actor.organizationId);
+        if (!target) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+        if (!target.active) throw new AuthorityError(409,"account_disabled","Ce compte est désactivé.");
+        if (target.role === role) return;
+        if (target.id === actor.id) throw new AuthorityError(409,"self_role_change","Un autre administrateur doit modifier votre propre rôle.");
+        if (role === "administrator" && request.body?.confirmAdministrator !== true) throw new AuthorityError(400,"confirmation_required","Confirmez explicitement l’attribution des droits de présidence.");
+        const stamp = new Date().toISOString();
+        db.prepare("UPDATE accounts SET role=? WHERE id=? AND organization_id=?").run(role,target.id,actor.organizationId);
+        db.prepare("DELETE FROM sessions WHERE account_id=?").run(target.id);
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,details_json,created_at)
+          VALUES (?,?, 'account.role_changed','account',?,?,?)`).run(actor.organizationId,actor.id,target.id,JSON.stringify({from:target.role,to:role}),stamp);
+      });
+      response.json({ok:true});
+    } catch (error) { next(error); }
+  });
+
+  // Delete an account without touching the association, its local documents or its chat registry.
+  // Keep anonymized references only when historical polls/votes or issued invitations need them.
+  app.delete("/api/v1/accounts/:id", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      const result = transaction(db, () => {
+        const target = db.prepare("SELECT id,email,role,active FROM accounts WHERE id=? AND organization_id=? AND deleted_at IS NULL").get(request.params.id,actor.organizationId);
+        if (!target) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+        if (target.id === actor.id) throw new AuthorityError(409,"self_deletion","Vous ne pouvez pas supprimer votre propre compte. Un autre responsable habilité doit intervenir.");
+        if (request.body?.confirmEmail !== target.email) throw new AuthorityError(400,"confirmation_required","Confirmez l’adresse e-mail du compte à supprimer.");
+        // Do not permit a deletion/recreation to create two votes in an ongoing consultation.
+        const openPoll = db.prepare(`SELECT 1 FROM polls p WHERE p.organization_id=? AND p.status='open'
+          AND (p.created_by_account_id=? OR EXISTS(SELECT 1 FROM poll_responses r WHERE r.poll_id=p.id AND r.account_id=?)) LIMIT 1`).get(actor.organizationId,target.id,target.id);
+        if (openPoll) throw new AuthorityError(409,"open_consultation","Ce compte participe à une consultation ouverte. Clôturez ou annulez cette consultation avant de le supprimer.");
+        const stamp = new Date().toISOString();
+        db.prepare("DELETE FROM sessions WHERE account_id=?").run(target.id);
+        db.prepare("DELETE FROM password_resets WHERE account_id=?").run(target.id);
+        db.prepare("DELETE FROM invitations WHERE organization_id=? AND email=?").run(actor.organizationId,target.email);
+        db.prepare("DELETE FROM access_requests WHERE organization_id=? AND email=?").run(actor.organizationId,target.email);
+        const hasHistory = Boolean(db.prepare(`SELECT 1 AS found WHERE
+          EXISTS(SELECT 1 FROM polls WHERE created_by_account_id=?) OR
+          EXISTS(SELECT 1 FROM poll_responses WHERE account_id=?) OR
+          EXISTS(SELECT 1 FROM invitations WHERE created_by_account_id=?)`).get(target.id,target.id,target.id));
+        if (hasHistory) {
+          db.prepare(`UPDATE accounts SET email=?,password_hash='deleted-account',display_name='',member_id=NULL,
+            active=0,messaging_allowed=0,deleted_at=? WHERE id=?`).run("deleted-"+randomUUID()+"@invalid.invalid",stamp,target.id);
+        } else {
+          db.prepare("DELETE FROM accounts WHERE id=?").run(target.id);
+        }
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,details_json,created_at)
+          VALUES (?,?,'account.deleted','account',?,?,?)`).run(actor.organizationId,actor.id,target.id,JSON.stringify({role:target.role,historyRetained:hasHistory}),stamp);
+        return {ok:true,historyRetained:hasHistory};
+      });
+      response.json(result);
+    } catch (error) { next(error); }
+  });
+
+  // Cancel an unaccepted invitation without deleting an account that has since been activated.
+  app.delete("/api/v1/account-invitations/:id", withSession(db), (request,response,next) => {
+    try {
+      const actor=request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Accès réservé à la présidence.");
+      transaction(db,()=>{
+        const invitation=db.prepare("SELECT email FROM invitations WHERE id=? AND organization_id=? AND used_at IS NULL").get(request.params.id,actor.organizationId);
+        if (!invitation) throw new AuthorityError(404,"invitation_not_found","Invitation introuvable.");
+        if (request.body?.confirmEmail !== invitation.email) throw new AuthorityError(400,"confirmation_required","Confirmez l’adresse de l’invitation.");
+        if (db.prepare("SELECT 1 FROM accounts WHERE organization_id=? AND email=?").get(actor.organizationId,invitation.email)) throw new AuthorityError(409,"account_exists","Le compte est désormais inscrit. Actualisez le registre.");
+        db.prepare("DELETE FROM invitations WHERE organization_id=? AND email=?").run(actor.organizationId,invitation.email);
+        db.prepare("DELETE FROM access_requests WHERE organization_id=? AND email=?").run(actor.organizationId,invitation.email);
+        db.prepare(`INSERT INTO audit_log(organization_id,account_id,action,entity_type,entity_id,created_at)
+          VALUES (?,?,'invitation.deleted','invitation',?,?)`).run(actor.organizationId,actor.id,request.params.id,new Date().toISOString());
+      });
+      response.json({ok:true});
+    } catch(error) { next(error); }
+  });
+
+  // One canonical group per verified association. A reservation is durable across crashes:
+  // another device cannot silently create a replacement while the owner is recovering.
+  function requireMessagingAccess(actor) {
+    if (actor.needsPassword) throw new AuthorityError(403,"activation_required","Activez d’abord votre compte.");
+    const row = db.prepare("SELECT messaging_allowed FROM accounts WHERE id = ? AND organization_id = ? AND active = 1").get(actor.id,actor.organizationId);
+    if (!row?.messaging_allowed) throw new AuthorityError(403,"messaging_excluded","Votre accès à la messagerie a été désactivé par l’association.");
+  }
+  app.get("/api/v1/messaging/members", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Réglages réservés à la présidence.");
+      const members = db.prepare("SELECT id,email,display_name AS displayName,role,messaging_allowed AS allowed FROM accounts WHERE organization_id = ? AND active = 1 ORDER BY email").all(actor.organizationId);
+      response.json({members:members.map(member=>({...member,allowed:Boolean(member.allowed)}))});
+    } catch (error) { next(error); }
+  });
+  app.patch("/api/v1/messaging/members/:id", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Réglages réservés à la présidence.");
+      const { allowed } = request.body || {};
+      if (typeof allowed !== "boolean") throw new AuthorityError(400,"invalid_access","Choisissez un accès valide.");
+      if (request.params.id === actor.id && !allowed) throw new AuthorityError(409,"self_exclusion","Vous ne pouvez pas exclure votre propre compte de la messagerie.");
+      const result = db.prepare("UPDATE accounts SET messaging_allowed = ? WHERE id = ? AND organization_id = ? AND active = 1").run(allowed ? 1 : 0,request.params.id,actor.organizationId);
+      if (!result.changes) throw new AuthorityError(404,"account_not_found","Compte introuvable.");
+      response.json({ok:true});
+    } catch (error) { next(error); }
+  });
+  app.get("/api/v1/messaging/group", withSession(db), (request, response, next) => {
+    try {
+      requireMessagingAccess(request.account);
+      const row = db.prepare("SELECT group_link,sync_stage,sync_at FROM messaging_groups WHERE organization_id = ?").get(request.account.organizationId);
+      const admin = request.account.role === "administrator";
+      response.json({state: row?.group_link ? "ready" : row ? "reserved" : "missing", link:row?.group_link || null,
+        ...(admin ? {stage:row?.sync_stage || null,updatedAt:row?.sync_at || null} : {})});
+    } catch (error) { next(error); }
+  });
+
+  app.post("/api/v1/messaging/group/reserve", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Création réservée à la présidence.");
+      requireMessagingAccess(actor);
+      const device = String(request.body?.device || "");
+      if (!/^[a-f0-9-]{36}$/i.test(device)) throw new AuthorityError(400,"invalid_device","Identifiant d’appareil invalide.");
+      const result = transaction(db, () => {
+        db.prepare("INSERT OR IGNORE INTO messaging_groups (organization_id, creation_device, created_at) VALUES (?, ?, ?)").run(actor.organizationId, device, new Date().toISOString());
+        const row = db.prepare("SELECT * FROM messaging_groups WHERE organization_id = ?").get(actor.organizationId);
+        return {state:row.group_link ? "ready" : "reserved", canCreate:!row.group_link && row.creation_device === device, link:row.group_link || null};
+      });
+      response.json(result);
+    } catch (error) { next(error); }
+  });
+
+  // Only an authenticated administrator with a recovered local owner group reports progress.
+  // Never send or store a raw SimpleX URL or error body in diagnostic fields.
+  app.post("/api/v1/messaging/group/report", withSession(db), (request,response,next)=>{
+    try {
+      const actor=request.account;
+      if(actor.role!=="administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Action réservée à la présidence.");
+      requireMessagingAccess(actor);
+      const {device,stage,recoverExisting}=request.body||{};
+      if(typeof device!=="string" || !/^[a-f0-9-]{36}$/i.test(device) || !["local_group_found","reading_link","creating_link","invalid_link","publishing","link_unavailable","server_rejected","network_error"].includes(stage)) throw new AuthorityError(400,"invalid_stage","État de synchronisation invalide.");
+      const row=db.prepare("SELECT creation_device,group_link FROM messaging_groups WHERE organization_id=?").get(actor.organizationId);
+      if(!row || (row.creation_device!==device && recoverExisting!==true)) throw new AuthorityError(409,"group_reserved","Réservation non accessible.");
+      if(!row.group_link) db.prepare("UPDATE messaging_groups SET sync_stage=?,sync_at=? WHERE organization_id=? AND group_link IS NULL").run(stage,new Date().toISOString(),actor.organizationId);
+      response.json({ok:true});
+    } catch(error){ next(error); }
+  });
+
+  app.put("/api/v1/messaging/group", withSession(db), (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403,"forbidden","Publication réservée à la présidence.");
+      requireMessagingAccess(actor);
+      const device = String(request.body?.device || "");
+      const link = request.body?.link;
+      if (!/^[a-f0-9-]{36}$/i.test(device) || !validMessagingLink(link)) throw new AuthorityError(400,"invalid_group","Invitation de groupe invalide.");
+      transaction(db, () => {
+        const row = db.prepare("SELECT * FROM messaging_groups WHERE organization_id = ?").get(actor.organizationId);
+        if (!row) throw new AuthorityError(409,"group_reserved","Réservez d’abord le groupe.");
+        if (row.group_link) {
+          if (row.group_link !== link) throw new AuthorityError(409,"group_exists","Un groupe est déjà associé. Aucun remplacement automatique.");
+          return; // A retry never changes the existing canonical link.
+        }
+        // A second administrator may recover a PRE-EXISTING group when the
+        // original reservation has no published invitation. Creation stays reserved
+        // to the original device; the client must identify the local owner group.
+        if (row.creation_device !== device && request.body?.recoverExisting !== true) throw new AuthorityError(409,"group_reserved","Retrouvez le groupe existant sur son appareil d’origine.");
+        db.prepare("UPDATE messaging_groups SET group_link = ?,sync_stage='ready',sync_at=? WHERE organization_id = ? AND group_link IS NULL").run(link,new Date().toISOString(), actor.organizationId);
+      });
+      response.json({state:"ready",link});
+    } catch (error) { next(error); }
+  });
+
   app.patch("/api/v1/account/profile", withSession(db), (request, response, next) => {
     try { response.json({ account: updateAccountProfile(db, request.account, request.body || {}) }); }
     catch (error) { next(error); }
@@ -253,6 +489,36 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const invitation = transaction(db, () => createInvitation(db, request.account, { email, role, memberId }));
       const emailed = await deliverInvitation(invitation, String(email).trim().toLowerCase());
       response.status(201).json({ ...invitation, emailed });
+    } catch (error) { next(error); }
+  });
+
+  // Resend an invitation for a saved member, without duplicating an account or changing its role.
+  app.post("/api/v1/invitations/resend", withSession(db), async (request, response, next) => {
+    try {
+      const actor = request.account;
+      if (actor.role !== "administrator" || actor.needsPassword) throw new AuthorityError(403, "forbidden", "Action réservée à la présidence.");
+      if (challengeRateLimited(request, "invitation-resend")) throw new AuthorityError(429, "rate_limited", "Trop de renvois. Réessayez plus tard.");
+      const email = String(request.body?.email || "").trim().toLowerCase();
+      if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthorityError(400, "invalid_email", "Adresse e-mail invalide.");
+      const existing = db.prepare("SELECT id, email, active, password_hash FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email);
+      const org = organizationProfile(db, actor);
+      if (existing) {
+        if (!existing.active) throw new AuthorityError(409, "account_disabled", "Ce compte est désactivé.");
+        if (existing.password_hash === "invitation-only") {
+          const invitation = transaction(db, () => createInvitation(db, actor, {email:existing.email,role:"member",memberId:request.body?.memberId || null}));
+          const emailed = await deliverInvitation(invitation, existing.email);
+          return response.json({kind:"invitation", emailed, ...(emailed ? {} : {token:invitation.token}), role:invitation.role});
+        }
+        const emailed = await sendMail({email:existing.email,subject:"Retrouver votre espace",text:
+          "Votre compte Verger Associations est déjà activé pour " + org.name + " (" + (org.domain || "") + "). Connectez-vous avec cette adresse et votre mot de passe. Si vous l’avez oublié, utilisez « Mot de passe oublié » dans l’application."});
+        return response.json({kind:"active", emailed});
+      }
+      const previous = db.prepare("SELECT role, member_id FROM invitations WHERE organization_id = ? AND email = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(actor.organizationId, email);
+      const role = previous?.role || request.body?.role || "member";
+      const memberId = previous?.member_id || request.body?.memberId || null;
+      const invitation = transaction(db, () => createInvitation(db, actor, {email,role,memberId}));
+      const emailed = await deliverInvitation(invitation, email);
+      response.json({kind:"invitation", emailed, ...(emailed ? {} : {token:invitation.token}), role:invitation.role});
     } catch (error) { next(error); }
   });
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import express from "express";
 import { openAuthorityDatabase } from "./authority-db.js";
-import { createOrganization, createAccount } from "./consultations-service.js";
+import { createOrganization, createAccount, getAccountById, createPoll, saveResponse, closePoll } from "./consultations-service.js";
 import { mountAuthorityApi } from "./authority-api.js";
 
 test("access paths: verified domain, pending request, admin-only invitation and safe role", async () => {
@@ -37,7 +37,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal((await request("/organizations/by-domain/unlisted.fr")).status,404);
     const payload={joinCode,email:"test@asso-aldebaran.fr",role:"facilitator",message:"Membre du bureau"};
     assert.equal((await request("/access-requests",{method:"POST",body:payload,origin:"https://evil.test"})).status,403);
-    assert.equal((await request("/access-requests",{method:"POST",body:{...payload,role:"administrator"}})).status,400);
+    assert.equal((await request("/access-requests",{method:"POST",body:{...payload,role:"invalid"}})).status,400);
     assert.equal((await request("/access-requests",{method:"POST",body:payload})).status,202);
     assert.equal((await request("/access-requests",{method:"POST",body:payload})).status,202);
     assert.equal(Number(db.prepare("SELECT COUNT(*) as n FROM access_requests WHERE organization_id = 'orga'").get().n),1);
@@ -54,6 +54,10 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const presidentToken=await login("orga","presidence@asso-aldebaran.fr");
     const firstSession = await request("/session", { token: presidentToken });
     assert.equal(firstSession.data.organization.joinCode, joinCode);
+    assert.equal(firstSession.data.organization.memberCount,3);
+    assert.equal((await request("/organization/member-count")).status,401);
+    assert.deepEqual((await request("/organization/member-count",{token:bureauToken})).data,{organizationId:"orga",memberCount:3});
+    assert.deepEqual((await request("/organization/member-count",{token:foreignToken})).data,{organizationId:"orgb",memberCount:1});
     const logoDataUrl = "data:image/webp;base64,UklGRg==";
     assert.equal((await request("/organization/logo", { method: "PATCH", token: bureauToken, body: { logoDataUrl } })).status, 403);
     assert.equal((await request("/organization/logo", { method: "PATCH", token: presidentToken, body: { logoDataUrl } })).status, 200);
@@ -75,17 +79,19 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const openInvitation = body => request("/native/invitations/accept", { method: "POST", body });
     const token = approved.data.invitation.token;
     assert.equal((await openInvitation({ token, organizationId: "orgb" })).status, 409);
-    const invited = await openInvitation({ token });
+    assert.equal((await openInvitation({ token })).status, 400);
+    assert.equal((await openInvitation({ token, password: "trop-court" })).status, 400);
+    const invited = await openInvitation({ token, password: "une-phrase-longue-123" });
     assert.equal(invited.status, 201);
     assert.equal(invited.data.account.role, "facilitator");
     assert.equal(invited.data.account.organizationId, "orga");
-    assert.equal(invited.data.account.needsPassword, true);
+    assert.equal(invited.data.account.needsPassword, false);
     assert.equal(invited.data.organization.logoDataUrl, logoDataUrl);
     assert.equal(invited.data.organization.joinCode, undefined);
     assert.equal((await openInvitation({ token })).status, 404);
     const profile = await request("/account/profile", {
       method: "PATCH", token: invited.data.sessionToken,
-      body: { displayName: "Nouveau membre", password: "une-phrase-longue-123", role: "administrator" },
+      body: { displayName: "Nouveau membre", role: "administrator" },
     });
     assert.equal(profile.status, 200);
     assert.equal(profile.data.account.displayName, "Nouveau membre");
@@ -98,11 +104,210 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     });
     assert.equal(manual.status, 201);
     assert.equal(emailDeliveries.at(-1).email, "lecteur@example.test");
-    const reader = await openInvitation({ token: manual.data.token });
+    const reader = await openInvitation({ token: manual.data.token, password: "une-phrase-longue-123" });
     assert.equal(reader.data.account.role, "reader");
     assert.equal(reader.data.account.memberId, "local-123");
     assert.deepEqual((await request("/access-requests",{token:presidentToken})).data.requests,[]);
     assert.deepEqual((await request("/access-requests",{token:foreignToken})).data.requests,[]);
+    const adminRequest = await request("/access-requests",{method:"POST",body:{domain:"asso-aldebaran.fr",email:"newadmin@example.test",role:"administrator"}});
+    assert.equal(adminRequest.status,202);
+    const pending = (await request("/access-requests",{token:presidentToken})).data.requests;
+    assert.equal(pending.length,1);
+    assert.equal(pending[0].role,"administrator");
+    assert.equal((await request("/access-requests/"+pending[0].id+"/approve",{method:"POST",body:{},token:bureauToken})).status,403);
+    assert.equal((await request("/access-requests/"+pending[0].id+"/approve",{method:"POST",body:{},token:presidentToken})).status,200);
+
+    const legacy = createAccount(db,{organizationId:"orga",email:"legacy@example.test",role:"member",invitationOnly:true,memberId:"legacy-member"});
+    const count = db.prepare("SELECT COUNT(*) AS n FROM accounts").get().n;
+    const resend = await request("/invitations/resend",{method:"POST",token:presidentToken,body:{email:"legacy@example.test",role:"administrator"}});
+    assert.equal(resend.status,200);
+    assert.deepEqual(resend.data,{kind:"invitation",emailed:true,role:"member"});
+    const code = emailDeliveries.at(-1).text.match(/[A-Za-z0-9_-]{43}/g).at(-1);
+    assert.equal((await openInvitation({token:code,password:"court"})).status,400);
+    const activation = await openInvitation({token:code,password:"une-phrase-longue-123"});
+    assert.equal(activation.status,201);
+    assert.equal(activation.data.account.id,legacy.id);
+    assert.equal(activation.data.account.needsPassword,false);
+    assert.equal((await openInvitation({token:code,password:"une-phrase-longue-123"})).status,404);
+    assert.ok(await login("orga","legacy@example.test"));
+    assert.equal(db.prepare("SELECT role FROM accounts WHERE id = ?").get(legacy.id).role,"member");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM accounts").get().n,count);
+    assert.equal((await request("/invitations/resend",{method:"POST",token:bureauToken,body:{email:"legacy@example.test"}})).status,403);
+    const legacyPending = createAccount(db,{organizationId:"orga",email:"pending@example.test",role:"facilitator",invitationOnly:true});
+    assert.equal((await request("/access-requests",{method:"POST",body:{joinCode,email:"pending@example.test",role:"administrator"}})).status,202);
+    const pendingAgain=(await request("/access-requests",{token:presidentToken})).data.requests.find(x=>x.email==="pending@example.test");
+    assert.equal(pendingAgain.accountState,"activation");
+    assert.equal(pendingAgain.existingRole,"facilitator");
+    const approvalAgain=await request("/access-requests/"+pendingAgain.id+"/approve",{method:"POST",token:presidentToken,body:{}});
+    assert.equal(approvalAgain.status,200);
+    assert.equal(approvalAgain.data.role,"facilitator");
+    const activationAgain=await openInvitation({token:approvalAgain.data.invitation.token,password:"une-phrase-longue-123"});
+    assert.equal(activationAgain.status,201);
+    assert.equal(activationAgain.data.account.id,legacyPending.id);
+    assert.equal(activationAgain.data.account.role,"facilitator");
+    assert.equal((await request("/access-requests",{method:"POST",body:{domain:"asso-aldebaran.fr",joinCode:"",email:"pending@example.test",role:"administrator"}})).status,202);
+    const activeAgain=(await request("/access-requests",{token:presidentToken})).data.requests.find(x=>x.email==="pending@example.test");
+    assert.equal(activeAgain.accountState,"active");
+    const activeApproval=await request("/access-requests/"+activeAgain.id+"/approve",{method:"POST",token:presidentToken,body:{}});
+    assert.equal(activeApproval.status,200);
+    assert.equal(activeApproval.data.kind,"active");
+    assert.equal(activeApproval.data.invitation,null);
+    assert.equal(db.prepare("SELECT role FROM accounts WHERE id=?").get(legacyPending.id).role,"facilitator");
+
+    const oldInvite = await request("/invitations",{method:"POST",token:presidentToken,body:{email:"retry@example.test",role:"reader",memberId:"retry-1"}});
+    const newInvite = await request("/invitations/resend",{method:"POST",token:presidentToken,body:{email:"retry@example.test",role:"administrator",memberId:"wrong"}});
+    assert.equal(newInvite.status,200);
+    assert.equal(newInvite.data.role,"reader");
+    assert.equal((await openInvitation({token:oldInvite.data.token,password:"une-phrase-longue-123"})).status,404);
+
+    const memberToken = await login("orga","legacy@example.test");
+    const device = "12345678-1234-1234-1234-123456789abc";
+    const secondDevice = "87654321-1234-1234-1234-123456789abc";
+    const groupLink = "https://simplex.chat/contact#/?v=2-7&smp="+encodeURIComponent("smp://example.test/queue")+"&data="+encodeURIComponent(JSON.stringify({groupLinkId:"existing-group-id"}));
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.state,"missing");
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:memberToken,body:{device}})).status,403);
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device}})).data.canCreate,true);
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device:secondDevice}})).data.canCreate,false);
+    const report={device,stage:"local_group_found"};
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:memberToken,body:report})).status,403);
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:presidentToken,body:report})).status,200);
+    assert.equal((await request("/messaging/group",{token:presidentToken})).data.stage,"local_group_found");
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.state,"reserved");
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.stage,undefined);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,null);
+    const otherLink = "https://simplex.chat/g/#another-group";
+    const ordinaryContact = "https://simplex.chat/contact#/?v=2-7&smp="+encodeURIComponent("smp://example.test/queue");
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device,link:ordinaryContact}})).status,400);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device:secondDevice,link:groupLink}})).status,409);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:memberToken,body:{device:secondDevice,link:groupLink,recoverExisting:true}})).status,403);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device:secondDevice,link:groupLink,recoverExisting:true}})).status,200);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device,link:groupLink}})).status,200);
+    assert.equal((await request("/messaging/group",{method:"PUT",token:presidentToken,body:{device:secondDevice,link:otherLink,recoverExisting:true}})).status,409);
+    assert.equal((await request("/messaging/group/reserve",{method:"POST",token:presidentToken,body:{device}})).data.canCreate,false);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+    assert.equal((await request("/messaging/group",{token:foreignToken})).data.link,null);
+    assert.equal((await request("/messaging/members",{token:memberToken})).status,403);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:foreignToken,body:{allowed:false}})).status,404);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:presidentToken,body:{allowed:false}})).status,200);
+    assert.equal((await request("/messaging/group",{token:memberToken})).status,403);
+    assert.equal((await request("/messaging/members/"+legacy.id,{method:"PATCH",token:presidentToken,body:{allowed:true}})).status,200);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+
+    // Every account must be visible to its administrators even without a local member record.
+    assert.equal((await request("/accounts")).status,401);
+    assert.equal((await request("/accounts",{token:memberToken})).status,403);
+    const directory=await request("/accounts",{token:presidentToken});
+    assert.equal(directory.status,200);
+    const invitedAccount=directory.data.accounts.find(a=>a.email===payload.email);
+    assert.equal(invitedAccount.id,invited.data.account.id);
+    assert.equal(invitedAccount.memberId,null);
+    assert.equal(invitedAccount.active,true);
+    assert.equal(invitedAccount.needsPassword,false);
+    assert.equal(invitedAccount.role,"facilitator");
+    assert.ok(!JSON.stringify(directory.data).includes("password_hash"));
+    assert.ok(!JSON.stringify(directory.data).includes("token_hash"));
+    assert.ok(directory.data.invitations.some(i=>i.email==="retry@example.test"));
+    const foreignDirectory=await request("/accounts",{token:foreignToken});
+    assert.equal(foreignDirectory.status,200);
+    assert.ok(!foreignDirectory.data.accounts.some(a=>a.id===invitedAccount.id));
+    const rolePath="/accounts/"+invitedAccount.id+"/role";
+    assert.equal((await request(rolePath,{method:"PATCH",token:memberToken,body:{role:"administrator",confirmAdministrator:true}})).status,403);
+    assert.equal((await request(rolePath,{method:"PATCH",token:foreignToken,body:{role:"administrator",confirmAdministrator:true}})).status,404);
+    assert.equal((await request(rolePath,{method:"PATCH",token:presidentToken,body:{role:"administrator"}})).status,400);
+    assert.equal((await request("/accounts/"+firstSession.data.account.id+"/role",{method:"PATCH",token:presidentToken,body:{role:"member"}})).status,409);
+    const oldSession=await login("orga",payload.email);
+    assert.equal((await request(rolePath,{method:"PATCH",token:presidentToken,body:{role:"administrator",confirmAdministrator:true}})).status,200);
+    assert.equal((await request("/session",{token:oldSession})).status,401);
+    const newSession=await login("orga",payload.email);
+    const elevated=await request("/session",{token:newSession});
+    assert.equal(elevated.data.account.id,invitedAccount.id);
+    assert.equal(elevated.data.account.role,"administrator");
+    assert.equal((await request("/accounts",{token:newSession})).status,200);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE entity_id=? AND action='account.role_changed'").get(invitedAccount.id).n,1);
+    // A single canonical invitation for all four roles, including co-presidents and new members.
+    const messagingReader=createAccount(db,{organizationId:"orga",email:"messaging-reader@example.test",role:"reader",password:"une-phrase-longue-123"});
+    const messagingReaderToken=await login("orga",messagingReader.email);
+    const disabled=createAccount(db,{organizationId:"orga",email:"disabled-count@example.test",role:"member",password:"une-phrase-longue-123"});
+    db.prepare("UPDATE accounts SET active=0 WHERE id=?").run(disabled.id);
+    // Verify every permission role is included, not just role=member or
+    // messaging_allowed=1. Pending invitations have no account to count.
+    const expectedCount=db.prepare("SELECT id FROM accounts WHERE organization_id='orga' AND active=1 AND deleted_at IS NULL").all().length;
+    assert.ok(expectedCount>=5);
+    assert.deepEqual(db.prepare("SELECT DISTINCT role FROM accounts WHERE organization_id='orga' AND active=1 ORDER BY role").all().map(row=>row.role),["administrator","facilitator","member","reader"]);
+    for(const t of [presidentToken,bureauToken,memberToken,newSession,messagingReaderToken]){
+      const total=await request("/organization/member-count",{token:t});
+      assert.equal(total.status,200);
+      assert.deepEqual(total.data,{organizationId:"orga",memberCount:expectedCount});
+      const group=await request("/messaging/group",{token:t});
+      assert.equal(group.status,200);
+      assert.equal(group.data.state,"ready");
+      assert.equal(group.data.link,groupLink);
+    }
+    assert.equal((await request("/accounts",{token:presidentToken})).data.messaging.state,"ready");
+    assert.equal((await request("/messaging/group/report",{method:"POST",token:presidentToken,body:{device,stage:"network_error"}})).status,200);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.messaging.stage,"ready");
+    // Delete without touching the common group or an unrelated organization.
+    const deletePath="/accounts/"+invitedAccount.id;
+    const confirmation={confirmEmail:payload.email};
+    assert.equal((await request(deletePath,{method:"DELETE",token:memberToken,body:confirmation})).status,403);
+    assert.equal((await request(deletePath,{method:"DELETE",token:foreignToken,body:confirmation})).status,404);
+    assert.equal((await request(deletePath,{method:"DELETE",token:presidentToken,body:{confirmEmail:"wrong@example.test"}})).status,400);
+    assert.equal((await request("/accounts/"+firstSession.data.account.id,{method:"DELETE",token:presidentToken,body:{confirmEmail:firstSession.data.account.email}})).status,409);
+    const deleted=await request(deletePath,{method:"DELETE",token:presidentToken,body:confirmation});
+    assert.equal(deleted.status,200);
+    assert.equal(deleted.data.historyRetained,false);
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount-1);
+    assert.equal(db.prepare("SELECT 1 FROM accounts WHERE id=?").get(invitedAccount.id),undefined);
+    assert.equal((await request("/session",{token:newSession})).status,401);
+    assert.equal((await request("/messaging/group",{token:newSession})).status,401);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.accounts.some(a=>a.email===payload.email),false);
+    assert.equal((await request("/messaging/group",{token:memberToken})).data.link,groupLink);
+    const recreated=await request("/invitations",{method:"POST",token:presidentToken,body:{email:payload.email,role:"administrator"}});
+    assert.equal(recreated.status,201);
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount-1);
+    const activatedAgain=await openInvitation({token:recreated.data.token,password:"une-phrase-longue-123"});
+    assert.equal(activatedAgain.status,201);
+    assert.notEqual(activatedAgain.data.account.id,invitedAccount.id);
+    assert.equal(activatedAgain.data.account.role,"administrator");
+    assert.equal((await request("/organization/member-count",{token:memberToken})).data.memberCount,expectedCount);
+    assert.equal((await request("/messaging/group",{token:await login("orga",payload.email)})).data.link,groupLink);
+    const pendingInvitation=(await request("/accounts",{token:presidentToken})).data.invitations.find(x=>x.email==="retry@example.test");
+    assert.equal((await request("/account-invitations/"+pendingInvitation.id,{method:"DELETE",token:presidentToken,body:{confirmEmail:"retry@example.test"}})).status,200);
+    assert.equal((await request("/accounts",{token:presidentToken})).data.invitations.some(x=>x.email==="retry@example.test"),false);
+    // Retain closed consultation results anonymously; block deletion while voting is ongoing.
+    const voter=createAccount(db,{organizationId:"orga",email:"historical@example.test",role:"member",password:"une-phrase-longue-123"});
+    const owner=getAccountById(db,firstSession.data.account.id);
+    const poll=createPoll(db,owner,{title:"Test",question:"Test ?",options:["Oui","Non"]});
+    const option=db.prepare("SELECT id FROM poll_options WHERE poll_id=? LIMIT 1").get(poll.id);
+    saveResponse(db,voter,poll.id,option.id);
+    const voterDelete={method:"DELETE",token:presidentToken,body:{confirmEmail:voter.email}};
+    assert.equal((await request("/accounts/"+voter.id,voterDelete)).status,409);
+    closePoll(db,owner,poll.id);
+    const archived=await request("/accounts/"+voter.id,voterDelete);
+    assert.equal(archived.status,200);
+    assert.equal(archived.data.historyRetained,true);
+    const historical=db.prepare("SELECT email,active,deleted_at FROM accounts WHERE id=?").get(voter.id);
+    assert.notEqual(historical.email,voter.email);
+    assert.equal(historical.active,0);
+    assert.ok(historical.deleted_at);
+    assert.equal(db.prepare("SELECT count(*) n FROM poll_responses WHERE poll_id=?").get(poll.id).n,1);
+    assert.ok(!(await request("/accounts",{token:presidentToken})).data.accounts.some(x=>x.id===voter.id));
+    // A changed password invalidates every prior session, including remembered
+    // sessions on another phone. A display-name edit and incorrect current
+    // password must not revoke a valid session.
+    const changeAccount=createAccount(db,{organizationId:"orga",email:"session-change@example.test",role:"member",password:"une-phrase-longue-123"});
+    const oldA=await login("orga",changeAccount.email);
+    const oldB=await login("orga",changeAccount.email);
+    const profilePath="/account/profile";
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié"}})).status,200);
+    assert.equal((await request("/session",{token:oldB})).status,200);
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié",currentPassword:"incorrect",password:"nouvelle-phrase-longue-123"}})).status,401);
+    assert.equal((await request("/session",{token:oldA})).status,200);
+    assert.equal((await request(profilePath,{method:"PATCH",token:oldA,body:{displayName:"Nom modifié",currentPassword:"une-phrase-longue-123",password:"nouvelle-phrase-longue-123"}})).status,200);
+    assert.equal((await request("/session",{token:oldA})).status,401);
+    assert.equal((await request("/session",{token:oldB})).status,401);
+    assert.equal((await request("/native/login",{method:"POST",body:{organizationId:"orga",email:changeAccount.email,password:"nouvelle-phrase-longue-123"}})).status,200);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   }finally{
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));

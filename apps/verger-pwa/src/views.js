@@ -3,6 +3,7 @@ import { empty, escapeHtml as e, formatDate, heading, stat } from "./helpers.js"
 import { meetingCard } from "./meetings.js";
 import { renderIdeas, renderResources, renderAttendance, renderVolunteers } from "./community.js";
 import { MODULES, DEFAULT_MODULES } from "./setup.js";
+import { rememberSessionField } from "./role-entry.js";
 
 export function renderView(name, state, context) {
   const renderers = { dashboard, members, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
@@ -14,12 +15,18 @@ export function renderView(name, state, context) {
 
 function dashboard(state, context) {
   const c = counts(state);
+  const account = context.authority?.account;
+  const signedIn = account?.active && account.organizationId === state.organization?.id;
+  const registeredCount = context.authority?.memberCount;
+  const memberCount = signedIn
+    ? Number.isSafeInteger(registeredCount) && registeredCount >= 0 ? registeredCount : "—"
+    : c.members;
   const nextActions = activeRecords(state.actions).filter((item) => !item.done).slice(0, 5);
   return `${heading("Accueil", "Une vue simple de ce qui demande de l’attention.")}
     ${context.setupNeeded ? '<article class="card"><h2>Votre association n’est pas encore vérifiée</h2><p>Explorez en local ou configurez votre espace avec vérification DNS.</p><button type="button" data-action="setup-resume">Configurer mon association</button></article>' : ""}
     ${context.authority?.account?.needsPassword ? '<article class="card"><p>Choisissez votre nom et un mot de passe pour vos prochaines connexions.</p><button type="button" data-action="open-view" data-view="profile">Personnaliser mon profil</button></article>' : ""}
     ${accessNotice(context)}
-    <div class="stats">${stat(c.members,"membres")}${stat(c.meetings,"réunions")}${stat(c.decisions,"décisions")}${stat(c.openActions,"actions ouvertes")}${stat(c.events,"événements")}${stat(c.volunteerNeeds,"besoins bénévoles")}</div>
+    <div class="stats">${stat(memberCount,"membres")}${stat(c.meetings,"réunions")}${stat(c.decisions,"décisions")}${stat(c.openActions,"actions ouvertes")}${stat(c.events,"événements")}${stat(c.volunteerNeeds,"besoins bénévoles")}</div>
     <div class="grid-2"><article class="card"><h2>À faire</h2>${nextActions.length ? `<ul class="clean-list">${nextActions.map(actionRow).join("")}</ul>` : empty("Aucune action ouverte.")}</article>
     <article class="card"><h2>Principe du Verger</h2><p>Les données sont enregistrées d’abord sur cet appareil. La connexion sert à synchroniser, pas à rendre l’application utilisable.</p><p class="muted">Aucun compte externe, aucune publicité, aucune télémétrie.</p></article></div>`;
 }
@@ -27,9 +34,10 @@ function dashboard(state, context) {
 function members(state, context) {
   const list = activeRecords(state.members);
   const archived = archivedRecords(state.members);
-  return `${heading("Membres", "Ajoutez une fiche et envoyez son code de première connexion.")}
-    <div class="grid-2"><article class="card"><h2>Membres actifs</h2>${list.length ? `<div class="stack">${list.map((m) => `<article class="subcard"><form data-form="member-edit" data-id="${e(m.id)}" class="form"><label>Nom<input name="name" required maxlength="120" value="${e(m.name)}"></label><label>Rôle<input name="role" maxlength="120" value="${e(m.role || "Membre")}"></label><label>Contact facultatif<input name="contact" maxlength="180" value="${e(m.contact || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="members" data-id="${e(m.id)}" data-archived="true">Archiver</button></div></form></article>`).join("")}</div>` : empty("Aucun membre.")}${archivedList("Membres archivés", archived, "members", (m) => m.name)}</article>
-    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer le code</button></form>${invitationNotice(context.authority?.memberInvitation)}</article></div>`;
+  return `${heading("Membres", "Retrouvez les comptes de l’association et gérez les fiches locales.")}
+    ${accountDirectory(state, context)}
+    <div class="grid-2"><article class="card"><h2>Fiches d’adhérents sur cet appareil</h2>${list.length ? `<div class="stack">${list.map((m) => `<article class="subcard"><form data-form="member-edit" data-id="${e(m.id)}" class="form"><label>Nom<input name="name" required maxlength="120" value="${e(m.name)}"></label><label>Rôle dans la fiche<select name="role">${memberRoleOptions(m.role || "Membre")}</select></label><p class="muted">Ce rôle dans la fiche ne modifie pas les droits de connexion déjà attribués.</p><label>Contact facultatif<input name="contact" maxlength="180" value="${e(m.contact || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="members" data-id="${e(m.id)}" data-archived="true">Archiver</button></div></form>${/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(m.contact || "").trim()) ? `<form data-form="member-resend" data-id="${e(m.id)}" class="form"><button type="submit" class="secondary">Renvoyer l’invitation à ${e(m.contact)}</button></form>` : '<p class="muted">Enregistrez une adresse e-mail valide pour pouvoir renvoyer l’invitation.</p>'}</article>`).join("")}</div>` : empty("Aucun membre.")}${archivedList("Membres archivés", archived, "members", (m) => m.name)}</article>
+    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer l’invitation</button></form>${invitationNotice(context.authority?.memberInvitation)}</article></div>`;
 }
 
 function welcome(state) {
@@ -110,6 +118,7 @@ function consultations(state, context) {
           <form data-form="account-login" class="form">
             <label>E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
             <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required minlength="12"></label>
+            ${rememberSessionField(context.rememberSessionAvailable)}
             <button>Se connecter</button>
           </form>
           <p class="muted">Organisation : <code>${e(state.organization?.id || "")}</code></p>
@@ -119,7 +128,10 @@ function consultations(state, context) {
           <p class="muted">Le rôle a déjà été choisi par l’administrateur qui a créé l’invitation.</p>
           <form data-form="account-accept-invite" class="form">
             <label>Code d’invitation<input name="token" required autocomplete="off" value="${e(authority.inviteToken || "")}"></label>
-            <button>Ouvrir mon espace</button>
+            <label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+            <label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+            ${rememberSessionField(context.rememberSessionAvailable)}
+            <button>Activer mon compte</button>
           </form>
         </article>
       </div>
@@ -289,35 +301,32 @@ function more(state, context) {
   const isAdmin = context.authority?.account?.role === "administrator" && context.authority.account.organizationId === state.organization?.id;
   return `${heading("Tous les modules", "Naviguez sans faire défiler une longue barre horizontale.")}
     <div class="module-grid">${available.map(([id,title]) => `<article class="card"><h2>${e(title)}</h2><button type="button" data-action="open-view" data-view="${e(id)}">Ouvrir</button></article>`).join("")}
-    <article class="card"><h2>${isAdmin ? "Administration" : "Espace responsable"}</h2><button type="button" data-action="open-view" data-view="admin">${isAdmin ? "Gérer l’association" : "Se connecter"}</button></article>${context.authority?.account ? '<article class="card"><h2>Mon profil</h2><button type="button" data-action="open-view" data-view="profile">Ouvrir mon profil</button></article>' : ""}</div>`;
+    ${isAdmin ? '<article class="card"><h2>Administration</h2><button type="button" data-action="open-view" data-view="admin">Gérer l’association</button></article>' : ""}${context.authority?.account ? '<article class="card"><h2>Mon profil</h2><button type="button" data-action="open-view" data-view="profile">Ouvrir mon profil</button></article>' : ""}</div>`;
 }
 
 function admin(state, context) {
   const account = context.authority?.account;
   const isAdmin = account?.role === "administrator" && account.organizationId === state.organization?.id;
   if (!isAdmin) {
-    return `${heading("Espace responsable", "Connectez-vous pour accéder aux réglages et à la gestion des membres.")}
-      <article class="card"><h2>Connexion</h2>
-        ${context.authority?.error ? `<p class="warning">${e(context.authority.error)}</p>` : ""}
-        ${account ? `<p>Compte connecté : ${e(account.email)} (${e(account.role)}). Vous ne disposez pas des droits d'administration de cet espace.</p><button type="button" data-action="account-logout">Changer de compte</button>` : `<form data-form="account-login" class="form">
-          <label>E-mail<input type="email" name="email" required autocomplete="username"></label>
-          <label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label>
-          <button>Se connecter</button></form>`}
-      </article>`;
+    return "";
   }
   const requests = context.authority?.accessRequests || [];
   const approval = context.authority?.accessApproval;
   return `${heading("Administration", "Les paramètres et la gestion des adhérents sont réservés aux responsables.")}
     <div class="module-grid">
-      <article class="card"><h2>Membres</h2><p>Fiches et rôles des adhérents.</p><button type="button" data-action="open-view" data-view="members">Gérer les membres</button></article>
+      <article class="card"><h2>Membres</h2><p>Comptes inscrits, droits de connexion et fiches des adhérents.</p><button type="button" data-action="open-view" data-view="members">Gérer les membres</button></article>
       <article class="card"><h2>Accueil des nouveaux</h2><p>Suivre l’intégration des membres.</p><button type="button" data-action="open-view" data-view="welcome">Voir les suivis</button></article>
       <article class="card"><h2>Paramètres</h2><p>Modules, couleurs, sauvegarde et serveur.</p><button type="button" data-action="open-view" data-view="settings">Ouvrir les réglages</button></article>
     </div>
+    ${accountDirectory(state, context)}
+    ${messagingRegistryCard(context)}
     ${context.authority?.organization?.joinCode ? `<article class="card"><h2>Code de l’association</h2><p>Transmettez ce code fixe aux personnes qui souhaitent demander un accès.</p><div class="button-row"><code>${e(context.authority.organization.joinCode)}</code><button class="secondary" type="button" data-action="copy-association-code">Copier le code</button></div></article>` : ""}
     <article class="card"><h2>Demandes d’accès${requests.length ? ` (${requests.length})` : ""}</h2>
       <p class="muted">Seule la présidence peut les valider. L’adresse e-mail déclarée par la personne n’est pas vérifiée automatiquement.</p>
+      <button type="button" class="secondary" data-action="refresh-access-requests">Actualiser les demandes</button>
+      ${context.authority?.accessError ? `<p role="alert" class="warning">${e(context.authority.accessError)}</p>` : ""}
       ${invitationNotice(approval)}
-      ${requests.length ? `<div class="stack">${requests.map(req=>`<div class="subcard"><p><strong>${e(req.email)}</strong> — ${e(req.role === "facilitator" ? "Bureau / fondateurs" : "Bénévoles")}</p>${req.message ? `<p>${e(req.message)}</p>` : ""}<div class="button-row"><form data-form="access-approve"><input type="hidden" name="requestId" value="${e(req.id)}"><button>Approuver</button></form><form data-form="access-reject"><input type="hidden" name="requestId" value="${e(req.id)}"><button class="secondary">Refuser</button></form></div></div>`).join("")}</div>` : '<p>Aucune demande en attente.</p>'}
+      ${requests.length ? `<div class="stack">${requests.map(req=>`<div class="subcard"><p><strong>${e(req.email)}</strong> — ${e(accountRoleLabels[req.role] || req.role)}</p>${req.accountState === "activation" ? '<p>Compte existant à activer. Les droits actuels sont conservés.</p>' : req.accountState === "active" ? '<p>Compte déjà activé : renvoyer les consignes de connexion sans modifier ses droits.</p>' : req.accountState === "disabled" ? '<p>Compte désactivé : accès non rétabli automatiquement.</p>' : ""}${req.existingRole ? `<p>Rôle actuel : ${e(accountRoleLabels[req.existingRole] || req.existingRole)}</p>` : ""}${req.message ? `<p>${e(req.message)}</p>` : ""}<div class="button-row"><form data-form="access-approve"><input type="hidden" name="requestId" value="${e(req.id)}"><button${req.accountState === "disabled" ? " disabled" : ""}>${req.accountState === "activation" ? "Renvoyer le code d’activation" : req.accountState === "active" ? "Renvoyer les consignes" : req.role === "administrator" ? "Accorder les droits de présidence" : "Approuver"}</button></form><form data-form="access-reject"><input type="hidden" name="requestId" value="${e(req.id)}"><button class="secondary">Refuser</button></form></div></div>`).join("")}</div>` : '<p>Aucune demande en attente.</p>'}
     </article>
     <p class="warning">Les comptes et consultations sont gérés par le serveur. Les données de gestion restent sur cet appareil sans synchronisation configurée.</p>`;
 }
@@ -325,6 +334,7 @@ function admin(state, context) {
 function settings(state, context) {
   return `${heading("Réglages", "L’application reste utilisable sans serveur. La synchro distante est facultative.")}
     <div class="grid-2">
+      ${messagingSettings(context)}
       <article class="card"><h2>Association</h2><form data-form="organization" class="form"><label>Nom<input name="name" required maxlength="180" value="${e(state.organization.name || "")}"></label><label>Description<textarea name="description" maxlength="1000" rows="3">${e(state.organization.description || "")}</textarea></label><button>Enregistrer</button></form></article>
       <article class="card"><h2>Personnalisation</h2><form data-form="modules" class="form">
         <label>Couleur principale (nuances automatiques)<input name="themeColor" type="color" value="${e(state.organization.themeColor || "#315f3a")}"></label>
@@ -343,6 +353,11 @@ function settings(state, context) {
       </form><p class="warning">La synchronisation est facultative. Elle doit être configurée par la personne qui héberge le serveur.</p></article>
       <article class="card"><h2>État technique</h2><dl class="tech"><dt>Plateforme</dt><dd>${context.nativePlatform ? `Application ${e(context.platformName)}` : "Web / PWA"}</dd><dt>Document</dt><dd><code>${e(context.docUrl)}</code></dd><dt>Stockage</dt><dd>IndexedDB local</dd><dt>Conflits</dt><dd>Automerge CRDT</dd><dt>API</dt><dd>${context.apiUrl ? e(context.apiUrl) : "Non configurée"}</dd><dt>Réseau</dt><dd>${context.syncUrl ? "Local + WebSocket" : "Local uniquement"}</dd></dl></article>
     </div>`;
+}
+function messagingSettings(context) {
+  const members = context.authority?.messagingMembers;
+  const accountId = context.authority?.account?.id;
+  return `<article class="card"><h2>Accès à la messagerie</h2><p>Tous les comptes actifs peuvent rejoindre la discussion par défaut. Vous pouvez bloquer l’accès depuis Verger sans désactiver le compte.</p><p class="muted">Pour retirer une personne déjà membre du groupe chiffré, retirez-la aussi dans les membres du groupe SimpleX. Les messages déjà reçus ne peuvent pas être effacés à distance.</p><button class="secondary" type="button" data-action="refresh-messaging-members">Actualiser la liste</button>${Array.isArray(members) ? (members.length ? '<div class="stack">'+members.map(m=>`<div class="subcard"><p><strong>${e(m.displayName || m.email)}</strong> · ${e(m.email)}</p><p>${m.allowed ? "Accès autorisé" : "Accès bloqué"}</p>${m.id===accountId?"":`<form data-form="messaging-access" data-id="${e(m.id)}"><input type="hidden" name="allowed" value="${m.allowed?"false":"true"}"><button class="secondary">${m.allowed?"Bloquer l’accès":"Rétablir l’accès"}</button></form>`}</div>`).join("")+'</div>' : '<p>Aucun compte actif.</p>') : '<p class="muted">Chargez les comptes pour modifier leurs accès.</p>'}</article>`;
 }
 function archivedRecords(map = {}) {
   return Object.values(map)
@@ -379,7 +394,7 @@ function chat(_state, context) {
   if (context.embeddedSimplex) {
     const presidence=context.authority?.account?.role==="administrator" && context.authority.account.organizationId===_state.organization?.id;
     return `${heading("Discussion", "Les échanges restent dans cette application.")}
-      <article class="card"><h2>Votre messagerie</h2><p>${presidence ? "En tant que membre de la présidence, vous pouvez créer le groupe privé de l’association directement dans la messagerie, sans renseigner de lien d’invitation." : "Rejoignez le groupe privé avec l’invitation de votre association."} La première utilisation nécessite toujours un profil de messagerie chiffrée.</p>
+      <article class="card"><h2>Votre messagerie</h2><p>${presidence ? "Créez ou retrouvez le groupe privé de l’association. Son invitation sera mise à disposition des comptes autorisés." : "Retrouvez la discussion de votre association. Aucun lien à saisir."} La première utilisation nécessite un profil de messagerie chiffrée.</p>
       <button type="button" data-action="open-embedded-chat">${presidence ? "Créer ou ouvrir le groupe" : "Ouvrir la messagerie"}</button>
       <p class="muted">Les invitations sont gérées par les responsables. Chaque appareil rejoint son groupe de manière chiffrée.</p></article>`;
   }
@@ -403,12 +418,49 @@ export const accountRoleLabels = {
   administrator: "Présidence / coprésidence",
 };
 
+function messagingRegistryCard(context) {
+  const registry=context.authority?.messagingRegistry;
+  if (!registry) return "";
+  const ready=registry.state==="ready";
+  const stages={local_group_found:"Groupe retrouvé sur l’appareil",reading_link:"Lecture du lien existant",creating_link:"Préparation du lien d’accès",invalid_link:"Format du lien non reconnu",publishing:"Enregistrement auprès du Verger",link_unavailable:"Lien indisponible sur l’appareil",server_rejected:"Enregistrement refusé par le serveur",network_error:"Connexion momentanément indisponible"};
+  return `<article class="card"><h2>Discussion commune</h2><p role="status">${ready ? "Groupe enregistré : les comptes autorisés peuvent le rejoindre." : registry.state==="reserved" ? "Groupe réservé, rattachement au serveur en attente. Ne recréez pas la discussion." : "Aucun groupe enregistré."}</p>${!ready&&registry.stage ? `<p>Dernière étape : ${e(stages[registry.stage] || "Synchronisation")}</p>` : ""}${context.embeddedSimplex ? '<button type="button" data-action="open-embedded-chat">Ouvrir / synchroniser la discussion</button>' : ""}<button type="button" class="secondary" data-action="refresh-accounts">Actualiser l’état</button></article>`;
+}
+
+function accountDirectory(state, context) {
+  const account = context.authority?.account;
+  if (account?.role !== "administrator" || account.needsPassword || account.organizationId !== state.organization?.id) return "";
+  const accounts = context.authority?.associationAccounts;
+  const invitations = context.authority?.associationInvitations || [];
+  const status = context.authority?.accountsError;
+  const cards = Array.isArray(accounts) ? accounts.map(member => {
+    const linked = Object.values(state.members || {}).some(m => (member.memberId && m.id === member.memberId) || String(m.contact || "").trim().toLowerCase() === member.email.toLowerCase());
+    const label = !member.active ? "Compte désactivé" : member.needsPassword ? "Activation en attente" : "Compte actif";
+    return `<div class="subcard"><p><strong>${e(member.displayName || member.email)}</strong>${member.displayName ? ` · ${e(member.email)}` : ""}</p><p>${label} · ${e(accountRoleLabels[member.role] || member.role)}</p>
+      ${linked ? '<p class="muted">Une fiche correspondante existe sur cet appareil.</p>' : '<p class="muted">Compte inscrit au serveur, sans fiche locale.</p>'}
+      ${member.id === account.id ? '<p class="muted">Votre compte</p>' : member.active ? `<form data-form="account-role" data-id="${e(member.id)}" class="form"><label>Droits de connexion<select name="role">${Object.entries(accountRoleLabels).map(([role,label])=>`<option value="${e(role)}"${role===member.role?" selected":""}>${e(label)}</option>`).join("")}</select></label><button class="secondary">Enregistrer le rôle</button></form>
+      <form data-form="account-resend" data-id="${e(member.id)}"><button class="secondary">Renvoyer les consignes de connexion</button></form>` : ""}
+      ${member.id !== account.id ? `<details><summary>Supprimer le compte</summary><form class="form" data-form="account-delete" data-id="${e(member.id)}"><p>Les sessions et codes seront supprimés. L’adresse sera réutilisable. Les fiches locales, consultations et discussion commune sont conservées. Si la personne a rejoint la discussion, retirez-la aussi du groupe pour révoquer cet accès.</p><label>Confirmez l’adresse e-mail<input name="confirmEmail" type="email" autocomplete="off" required placeholder="${e(member.email)}"></label><button class="secondary danger">Supprimer définitivement le compte</button></form></details>` : ""}</div>`;
+  }).join("") : "";
+  const pending = invitations.length ? `<h3>Invitations en attente d’activation (${invitations.length})</h3><div class="stack">${invitations.map(inv=>`<div class="subcard"><p><strong>${e(inv.email)}</strong> · ${e(accountRoleLabels[inv.role] || inv.role)}</p><p>Invitation en attente</p><form data-form="account-invitation-resend" data-id="${e(inv.id)}"><button class="secondary">Renvoyer l’invitation</button></form><details><summary>Annuler l’invitation</summary><form class="form" data-form="account-invitation-delete" data-id="${e(inv.id)}"><label>Confirmez l’adresse e-mail<input name="confirmEmail" type="email" autocomplete="off" required placeholder="${e(inv.email)}"></label><button class="secondary danger">Annuler définitivement l’invitation</button></form></details></div>`).join("")}</div>` : "";
+  return `<article class="card"><h2>Comptes de l’association${Array.isArray(accounts) ? ` (${accounts.length})` : ""}</h2><p>Liste partagée des comptes réellement enregistrés, y compris les comptes sans fiche locale. Vous pouvez modifier les droits ou supprimer un compte pour réutiliser son adresse e-mail. Les fiches locales sont conservées.</p><button class="secondary" type="button" data-action="refresh-accounts">Actualiser les comptes</button>
+    ${status ? `<p class="warning" role="alert">${e(status)}</p>` : ""}${invitationNotice(context.authority?.directoryInvitation)}
+    ${Array.isArray(accounts) ? (accounts.length ? `<div class="stack">${cards}</div>` : '<p>Aucun compte enregistré.</p>') : '<p class="muted">Le registre du serveur est en cours de chargement. Si nécessaire, utilisez Actualiser les comptes.</p>'}${pending}</article>`;
+}
+
+function memberRoleOptions(current) {
+  const values = Object.values(accountRoleLabels);
+  if (!values.includes(current)) values.push(current);
+  return values.map(value => `<option value="${e(value)}"${value === current ? " selected" : ""}>${e(value)}</option>`).join("");
+}
+
 function invitationNotice(invitation) {
   if (!invitation) return "";
-  return `<div class="invitation-code" role="status"><strong>${invitation.emailed ? "Code envoyé" : "E-mail indisponible · code à transmettre"} à ${e(invitation.email)}</strong><code>${e(invitation.token)}</code><button type="button" class="secondary" data-action="copy-invitation-code" data-code="${e(invitation.token)}">Copier le code</button></div>`;
+  const status = invitation.kind === "recovery" ? (invitation.emailed ? "E-mail d’activation envoyé" : "Échec de l’envoi de l’e-mail d’activation. Réessayez.") : invitation.kind === "active" ? (invitation.emailed ? "Rappel de connexion envoyé" : "Échec de l’envoi du rappel. Réessayez.") : (invitation.emailed ? "Invitation envoyée" : "E-mail indisponible · code à transmettre");
+  return `<div class="invitation-code" role="status"><strong>${status} · ${e(invitation.email)}</strong>${invitation.token ? `<code>${e(invitation.token)}</code><button type="button" class="secondary" data-action="copy-invitation-code" data-code="${e(invitation.token)}">Copier le code</button>` : ""}</div>`;
 }
 
 function accessNotice(context) {
+  if (context.authority?.account?.role !== "administrator") return "";
   const count = context.authority?.accessRequests?.length;
   if (!count) return "";
   return `<article class="card"><p>${count} demande${count === 1 ? "" : "s"} d’accès en attente.</p><button type="button" data-action="open-view" data-view="admin">Voir les demandes</button></article>`;
@@ -426,6 +478,6 @@ function profile(_state, { authority }) {
         <button>Enregistrer mon profil</button>
       </form>
       ${authority.error ? `<p role="alert" class="warning">${e(authority.error)}</p>` : ""}
-      <button type="button" class="secondary" data-action="account-logout">Se déconnecter</button>
+      <button type="button" class="secondary" data-action="account-logout">Se déconnecter / changer d’association</button>
     </article>`;
 }

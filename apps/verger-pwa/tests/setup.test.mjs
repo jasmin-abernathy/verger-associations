@@ -5,6 +5,7 @@ import { DEFAULT_MODULES, renderSetupWizard } from "../src/setup.js";
 import { renderView } from "../src/views.js";
 import { renderRoleEntry, ENTRY_ROLES, roleForAccount } from "../src/role-entry.js";
 import { associationPalette, contrastRatio } from "../src/theme-palette.js";
+import { createRememberedSessionStore, SESSION_ORIGIN } from "../src/remembered-session.js";
 
 const s = {
   name: "Les <Amis> du Verger", description: "Accueil & entraide",
@@ -62,7 +63,14 @@ test("les outils sensibles sont absents des écrans membre et accessibles à l'a
   assert.match(renderView("members", state, regular), /Accès réservé/);
   assert.match(renderView("settings", state, admin), /Jeton Sync/);
   assert.match(renderView("admin", state, admin), /Gérer les membres/);
-  assert.match(renderView("admin", state, regular), /Espace responsable/);
+  assert.equal(renderView("admin", state, regular), "");
+  assert.doesNotMatch(renderView("more", state, regular), /Administration|Espace responsable|data-view="admin"/);
+  assert.match(renderView("more", state, admin), /data-view="admin"/);
+  for (const role of ["reader", "facilitator"]) {
+    const other = {authority:{account:{role,organizationId:state.organization.id}}};
+    assert.doesNotMatch(renderView("more",state,other), /Administration|data-view="admin"/);
+    assert.equal(renderView("admin",state,other), "");
+  }
   assert.doesNotMatch(renderView("admin", state, regular), /Jeton Sync/);
 });
 
@@ -73,9 +81,18 @@ test("accueil : Bénévoles, Bureau / fondateurs puis Présidence / coprésidenc
   assert.ok(locations.every(n=>n>0) && locations[0]<locations[1] && locations[1]<locations[2]);
   assert.match(renderRoleEntry({view:"login",role:"volunteer"}), /data-form="entry-login"/);
   assert.match(renderRoleEntry({view:"login",role:"founders"}), /data-action="entry-request"/);
-  assert.doesNotMatch(renderRoleEntry({view:"login",role:"presidents"}), /data-action="entry-request"/);
+  assert.match(renderRoleEntry({view:"login",role:"presidents"}), /data-action="entry-request"/);
+  assert.match(renderRoleEntry({view:"request",role:"presidents"}), /name="requestRole"/);
+  assert.match(renderRoleEntry({view:"request",role:"presidents"}), /name="joinCode" maxlength/);
   assert.match(renderRoleEntry({view:"request",role:"volunteer"}), /data-form="entry-request"/);
-  assert.match(renderRoleEntry({view:"accept",role:"founders"}), /data-form="entry-accept"/);
+  const accept = renderRoleEntry({view:"accept",role:"founders"});
+  assert.match(accept, /data-form="entry-accept"/);
+  assert.match(accept, /name="password" type="password" required/);
+  assert.match(accept, /name="passwordConfirm"/);
+  const known = renderRoleEntry({view:"login",role:"volunteer",domain:"b.example",associations:[{name:"A",domain:"a.example"},{name:"B",domain:"b.example"}]});
+  assert.match(known, /<option value="b.example" selected>B/);
+  assert.match(known, /Autre association/);
+  assert.doesNotMatch(known, /name="newDomain"/);
   assert.equal(roleForAccount({role:"administrator"}),"presidents");
   assert.equal(roleForAccount({role:"facilitator"}),"founders");
   assert.equal(roleForAccount({role:"member"}),"volunteer");
@@ -102,7 +119,117 @@ test("messagerie : présidence invitée à créer le groupe sans code, bénévol
   const admin=renderView("chat",state,{embeddedSimplex:true,authority:{account:{role:"administrator",organizationId:state.organization.id}}});
   const volunteer=renderView("chat",state,{embeddedSimplex:true,authority:{account:{role:"member",organizationId:state.organization.id}}});
   assert.match(admin,/Créer ou ouvrir le groupe/);
-  assert.match(admin,/sans renseigner de lien d’invitation/);
+  assert.match(admin,/invitation sera mise à disposition/);
+  assert.match(volunteer,/Aucun lien à saisir/);
   assert.match(volunteer,/Ouvrir la messagerie/);
   assert.doesNotMatch(volunteer,/Créer ou ouvrir le groupe/);
+});
+
+
+test("member role selectors preserve old labels and administration shows activation requests", () => {
+  const state=createInitialState("ALDEBARAN");
+  state.members.one={id:"one",name:"Test",role:"Ancien rôle",contact:"test@example.org"};
+  const context={authority:{account:{role:"administrator",organizationId:state.organization.id},accessRequests:[{id:"request",email:"test@example.org",role:"administrator",existingRole:"facilitator",accountState:"activation"}]}};
+  const members=renderView("members",state,context);
+  assert.match(members, /<select name="role">/);
+  assert.doesNotMatch(members, /<input name="role"/);
+  assert.match(members, /value="Ancien rôle" selected/);
+  const admin=renderView("admin",state,context);
+  assert.match(admin, /Renvoyer le code d’activation/);
+  assert.match(admin, /Actualiser les demandes/);
+  assert.match(admin, /Rôle actuel : Bureau/);
+});
+
+
+test("Password recovery is reachable from every sign-in screen and confirms the new password",()=>{
+  for(const view of ["choices","presidents","login","accept"]){
+    assert.match(renderRoleEntry({view,role:"presidents"}),/data-action="entry-recovery"/);
+  }
+  const start=renderRoleEntry({view:"recovery",role:"volunteer",domain:"association-test.fr"});
+  assert.match(start,/sans passer par l’administration/);
+  assert.match(start,/name="email"/);
+  const finish=renderRoleEntry({view:"recovery",role:"volunteer",recoveryRequested:true});
+  assert.match(finish,/name="passwordConfirm"/);
+  assert.match(finish,/Recevoir un nouveau code/);
+});
+
+
+test("Co-presidents can activate an invitation and administrators see accounts without local records",()=>{
+  assert.match(renderRoleEntry({view:"presidents",role:"presidents"}),/data-action="entry-accept"/);
+  const state=createInitialState("ALDEBARAN");
+  const directory=[{id:"owner",email:"presidence@example.org",role:"administrator",active:true,needsPassword:false},{id:"member",email:"bureau@example.org",role:"facilitator",active:true,needsPassword:false,memberId:null}];
+  const authority={account:{id:"owner",role:"administrator",organizationId:state.organization.id},associationAccounts:directory,associationInvitations:[{id:"invite",email:"invited@example.org",role:"member"}]};
+  for(const view of ["admin","members"]){
+    const rendered=renderView(view,state,{authority});
+    assert.match(rendered,/Comptes de l’association \(2\)/);
+    assert.match(rendered,/bureau@example.org/);
+    assert.match(rendered,/sans fiche locale/);
+    assert.match(rendered,/data-form="account-role" data-id="member"/);
+    assert.doesNotMatch(rendered,/data-form="account-role" data-id="owner"/);
+    assert.match(rendered,/invited@example.org/);
+    assert.match(rendered,/data-action="refresh-accounts"/);
+  }
+  const regular={...authority,account:{id:"member",role:"facilitator",organizationId:state.organization.id}};
+  assert.doesNotMatch(renderView("admin",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
+  assert.doesNotMatch(renderView("members",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
+});
+
+
+test("Administrators can delete accounts or invitations and see the actual group registration state",()=>{
+  const state=createInitialState("ALDEBARAN");
+  const account={id:"owner",role:"administrator",organizationId:state.organization.id};
+  const authority={account,associationAccounts:[{id:"owner",email:"owner@example.test",role:"administrator",active:true},{id:"other",email:"other@example.test",role:"member",active:true}],associationInvitations:[{id:"invite",email:"pending@example.test",role:"member"}],messagingRegistry:{state:"reserved",stage:"reading_link"}};
+  const html=renderView("admin",state,{authority,embeddedSimplex:true});
+  assert.match(html,/data-form="account-delete" data-id="other"/);
+  assert.doesNotMatch(html,/data-form="account-delete" data-id="owner"/);
+  assert.match(html,/data-form="account-invitation-delete" data-id="invite"/);
+  assert.match(html,/name="confirmEmail"/);
+  assert.match(html,/rattachement au serveur en attente/);
+  assert.match(html,/Lecture du lien existant/);
+  assert.match(html,/Ouvrir \/ synchroniser la discussion/);
+});
+
+test("Dashboard counts all registered active roles, without adding local duplicate records",()=>{
+  const state=createInitialState("Association");
+  state.members.local={id:"local",name:"Fiche locale",role:"Membre"};
+  assert.match(renderView("dashboard",state,{authority:{}}),/<strong>1<\/strong><span>membres<\/span>/);
+  for(const role of ["administrator","facilitator","member","reader"]){
+    const account={id:"test",active:true,role,organizationId:state.organization.id};
+    assert.match(renderView("dashboard",state,{authority:{account,memberCount:4}}),/<strong>4<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account,memberCount:0}}),/<strong>0<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account}}),/<strong>—<\/strong><span>membres<\/span>/);
+    assert.match(renderView("dashboard",state,{authority:{account:{...account,organizationId:"another"},memberCount:4}}),/<strong>1<\/strong><span>membres<\/span>/);
+  }
+});
+
+test("Remember session is opt-in and available for login and invitation activation",()=>{
+  for (const view of ["login","accept"]) {
+    assert.match(renderRoleEntry({view,role:"presidents"},{rememberSessionAvailable:true}),/name="rememberSession" value="yes">/);
+    assert.doesNotMatch(renderRoleEntry({view,role:"presidents"}),/name="rememberSession"/);
+    assert.match(renderRoleEntry({view,role:"presidents",rememberSession:true},{rememberSessionAvailable:true}),/name="rememberSession" value="yes" checked/);
+  }
+  assert.doesNotMatch(renderRoleEntry({view:"login"},{restoringSession:true}),/name="password"/);
+});
+test("Remembered session uses only the native bridge and the pinned API base",async()=>{
+  let base=SESSION_ORIGIN, record="", operations=[];
+  const bridge={postMessage(raw){
+    const req=JSON.parse(raw);operations.push(req.operation);
+    if(req.operation==="save") record=req.token;
+    if(req.operation==="clear") record="";
+    queueMicrotask(()=>this.onmessage({data:JSON.stringify({id:req.id,ok:true,token:req.operation==="read"?record:""})}));
+  }};
+  const store=createRememberedSessionStore(bridge,()=>base);
+  const token="A".repeat(43);
+  assert.equal(await store.read(),"");
+  assert.equal(await store.save(token,new Date(Date.now()+60000).toISOString()),true);
+  assert.equal(await store.read(),token);
+  assert.equal(await store.save(token,new Date(Date.now()-1000).toISOString()),false);
+  base="https://other.example/api/v1";
+  assert.equal(store.supported(),false);
+  assert.equal(await store.read(),"");
+  assert.equal(await store.save(token,new Date(Date.now()+60000).toISOString()),false);
+  assert.equal(await store.clear(),true);
+  base=SESSION_ORIGIN;
+  assert.equal(await store.read(),"");
+  assert.deepEqual(operations,["read","save","read","clear","read"]);
 });

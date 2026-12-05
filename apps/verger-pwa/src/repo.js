@@ -48,6 +48,52 @@ if (!publicPollMode) {
 }
 handle.change((doc) => ensureState(doc));
 
+// The registry holds only organization metadata and local document references, never credentials.
+const associationKey = "verger-associations-registry-v1";
+export function rememberedAssociations() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(associationKey) || "[]");
+    return Array.isArray(rows) ? rows.filter(row => row && typeof row.id === "string" && typeof row.domain === "string" && row.domain && isValidAutomergeUrl(row.docUrl)) : [];
+  } catch { return []; }
+}
+export function rememberAssociation() {
+  if (publicPollMode) return;
+  const org = currentDoc()?.organization;
+  if (!org?.domainVerified || !org.id || !org.domain) return;
+  const row = { id: org.id, name: org.name || org.domain, domain: org.domain, docUrl: handle.url };
+  const existing = rememberedAssociations();
+  localStorage.setItem(associationKey, JSON.stringify([row, ...existing.filter(item => item.id !== row.id)]));
+}
+export async function activateAssociation(org, onChange) {
+  if (!org?.id) throw new Error("Association introuvable");
+  const current = currentDoc()?.organization;
+  if (current?.id === org.id) return;
+  rememberAssociation();
+  const saved = rememberedAssociations().find(item => item.id === org.id);
+  if (syncUrl && current?.domainVerified) throw new Error("La synchronisation pilote ne permet pas encore plusieurs associations sur cet appareil.");
+  let target;
+  if (saved) {
+    target = await repo.find(saved.docUrl);
+    if (target.doc()?.organization?.id !== org.id) throw new Error("Document de l’association indisponible ou incohérent. Aucune donnée n’a été remplacée.");
+  } else {
+    // Never rename the previous association's document. Even an unverified draft is preserved.
+    target = repo.create();
+    target.change(doc => {
+      Object.assign(doc, createInitialState(org.name || org.domain));
+      doc.organization.id = org.id;
+      doc.organization.domain = org.domain || "";
+      doc.organization.domainVerified = Boolean(org.domain);
+      doc.organization.setupCompleted = true;
+    });
+  }
+  handle.off?.("change", onChange);
+  handle = target;
+  handle.on("change", onChange);
+  localStorage.setItem(STORAGE_KEYS.rootDoc, handle.url);
+  history.replaceState(history.state, "", "#" + handle.url);
+  rememberAssociation();
+}
+
 export function currentDoc() {
   return handle.doc();
 }
