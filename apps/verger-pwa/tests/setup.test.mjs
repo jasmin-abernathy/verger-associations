@@ -5,6 +5,7 @@ import { DEFAULT_MODULES, renderSetupWizard } from "../src/setup.js";
 import { renderView } from "../src/views.js";
 import { renderRoleEntry, ENTRY_ROLES, roleForAccount } from "../src/role-entry.js";
 import { associationPalette, contrastRatio } from "../src/theme-palette.js";
+import { createRememberedSessionStore, SESSION_ORIGIN } from "../src/remembered-session.js";
 
 const s = {
   name: "Les <Amis> du Verger", description: "Accueil & entraide",
@@ -199,4 +200,36 @@ test("Dashboard counts all registered active roles, without adding local duplica
     assert.match(renderView("dashboard",state,{authority:{account}}),/<strong>—<\/strong><span>membres<\/span>/);
     assert.match(renderView("dashboard",state,{authority:{account:{...account,organizationId:"another"},memberCount:4}}),/<strong>1<\/strong><span>membres<\/span>/);
   }
+});
+
+test("Remember session is opt-in and available for login and invitation activation",()=>{
+  for (const view of ["login","accept"]) {
+    assert.match(renderRoleEntry({view,role:"presidents"},{rememberSessionAvailable:true}),/name="rememberSession" value="yes">/);
+    assert.doesNotMatch(renderRoleEntry({view,role:"presidents"}),/name="rememberSession"/);
+    assert.match(renderRoleEntry({view,role:"presidents",rememberSession:true},{rememberSessionAvailable:true}),/name="rememberSession" value="yes" checked/);
+  }
+  assert.doesNotMatch(renderRoleEntry({view:"login"},{restoringSession:true}),/name="password"/);
+});
+test("Remembered session uses only the native bridge and the pinned API base",async()=>{
+  let base=SESSION_ORIGIN, record="", operations=[];
+  const bridge={postMessage(raw){
+    const req=JSON.parse(raw);operations.push(req.operation);
+    if(req.operation==="save") record=req.token;
+    if(req.operation==="clear") record="";
+    queueMicrotask(()=>this.onmessage({data:JSON.stringify({id:req.id,ok:true,token:req.operation==="read"?record:""})}));
+  }};
+  const store=createRememberedSessionStore(bridge,()=>base);
+  const token="A".repeat(43);
+  assert.equal(await store.read(),"");
+  assert.equal(await store.save(token,new Date(Date.now()+60000).toISOString()),true);
+  assert.equal(await store.read(),token);
+  assert.equal(await store.save(token,new Date(Date.now()-1000).toISOString()),false);
+  base="https://other.example/api/v1";
+  assert.equal(store.supported(),false);
+  assert.equal(await store.read(),"");
+  assert.equal(await store.save(token,new Date(Date.now()+60000).toISOString()),false);
+  assert.equal(await store.clear(),true);
+  base=SESSION_ORIGIN;
+  assert.equal(await store.read(),"");
+  assert.deepEqual(operations,["read","save","read","clear","read"]);
 });

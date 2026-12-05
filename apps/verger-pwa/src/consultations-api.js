@@ -1,41 +1,80 @@
-import { getApiBaseUrl, nativePlatform } from "./platform.js";
+import { getApiBaseUrl, nativePlatform, embeddedSimplex } from "./platform.js";
+import { createRememberedSessionStore, validSessionToken } from "./remembered-session.js";
 
 let nativeSessionToken = "";
+let nativeSessionBase = "";
+let restoreAttempted = false;
+const savedSession = createRememberedSessionStore(
+  embeddedSimplex ? window.VergerSessionStore : null, getApiBaseUrl);
+export function canRememberNativeSession() { return embeddedSimplex && savedSession.supported(); }
+
+async function acceptNativeSession(data, rememberSession = false) {
+  if (!nativePlatform) return data;
+  restoreAttempted = true;
+  nativeSessionToken = validSessionToken(data.sessionToken) ? data.sessionToken : "";
+  nativeSessionBase = getApiBaseUrl();
+  // A new login replaces the previous saved identity, even when unchecked.
+  await savedSession.clear();
+  data.sessionRemembered = Boolean(rememberSession && !data.account?.needsPassword &&
+    await savedSession.save(nativeSessionToken, data.expiresAt));
+  return data;
+}
+async function forgetNativeSession(expectedToken = nativeSessionToken, notify = false) {
+  if (nativeSessionToken !== expectedToken) return;
+  nativeSessionToken = "";
+  nativeSessionBase = "";
+  restoreAttempted = true;
+  await savedSession.clear();
+  if (notify && typeof window !== "undefined" && !nativeSessionToken)
+    window.dispatchEvent(new Event("verger-session-invalidated"));
+}
 
 export async function getSession() {
+  if (nativePlatform && !nativeSessionToken && !restoreAttempted) {
+    restoreAttempted = true;
+    const token = await savedSession.read();
+    if (token && !nativeSessionToken && savedSession.supported()) {
+      nativeSessionToken = token;
+      nativeSessionBase = getApiBaseUrl();
+    }
+  }
   if (nativePlatform && !nativeSessionToken) return { account: null };
   try {
     return await request("/session");
   } catch (error) {
     if (error.status === 401) {
-      nativeSessionToken = "";
       return { account: null };
     }
     throw error;
   }
 }
 
-export async function login({ organizationId, email, password }) {
+export async function login({ organizationId, email, password, rememberSession = false }) {
   const path = nativePlatform ? "/native/login" : "/login";
   const data = await request(path, { method: "POST", body: { organizationId, email, password }, authenticated: false });
-  if (nativePlatform) nativeSessionToken = String(data.sessionToken || "");
-  return data;
+  return acceptNativeSession(data, rememberSession);
 }
 
 export async function logout() {
+  const token = nativeSessionToken;
   try {
-    if (nativePlatform && !nativeSessionToken) return { ok: true };
+    // Delete the local copy even if the device has no network connection.
+    if (nativePlatform) await savedSession.clear();
+    if (nativePlatform && !token) return { ok: true };
     return await request("/logout", { method: "POST", body: {} });
   } finally {
-    if (nativePlatform) nativeSessionToken = "";
+    if (nativePlatform && nativeSessionToken === token) {
+      nativeSessionToken = "";
+      nativeSessionBase = "";
+      restoreAttempted = true;
+    }
   }
 }
 
-export async function acceptInvitation({ token, organizationId, password }) {
+export async function acceptInvitation({ token, organizationId, password, rememberSession = false }) {
   const path = nativePlatform ? "/native/invitations/accept" : "/invitations/accept";
   const data = await request(path, { method: "POST", body: { token, organizationId, password }, authenticated: false });
-  if (nativePlatform) nativeSessionToken = String(data.sessionToken || "");
-  return data;
+  return acceptNativeSession(data, rememberSession);
 }
 
 export function beginDomainVerification(domain) {
@@ -47,8 +86,7 @@ export function beginDomainVerification(domain) {
 export async function completeDomainRegistration(payload) {
   const path = nativePlatform ? "/native/organizations/verification/complete" : "/organizations/verification/complete";
   const data = await request(path, { method: "POST", body: payload, authenticated: false });
-  if (nativePlatform) nativeSessionToken = String(data.sessionToken || "");
-  return data;
+  return acceptNativeSession(data, false);
 }
 
 export function organizationByDomain(domain) {
@@ -128,7 +166,7 @@ export function getPublicPollResults(id) {
   });
 }
 
-export function clearNativeSession() { nativeSessionToken = ""; }
+export function clearNativeSession() { return forgetNativeSession(); }
 export function hasNativeSession() { return nativePlatform && Boolean(nativeSessionToken); }
 export function nativeChatSessionToken() { return nativePlatform ? nativeSessionToken : ""; }
 
@@ -148,8 +186,13 @@ async function request(path, {
 
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (nativePlatform && authenticated && nativeSessionToken) {
-    headers.Authorization = `Bearer ${nativeSessionToken}`;
+  const requestToken = nativePlatform && authenticated ? nativeSessionToken : "";
+  if (requestToken) {
+    if (base !== nativeSessionBase) {
+      await forgetNativeSession(requestToken, true);
+      throw new Error("Serveur modifié : reconnectez-vous.");
+    }
+    headers.Authorization = `Bearer ${requestToken}`;
   }
 
   const response = await fetch(`${base}${path}`, {
@@ -157,6 +200,7 @@ async function request(path, {
     credentials,
     headers,
     cache: "no-store",
+    ...(requestToken ? {redirect:"error"} : {}),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
@@ -165,7 +209,8 @@ async function request(path, {
   catch { data = {}; }
 
   if (!response.ok) {
-    if (nativePlatform && response.status === 401) nativeSessionToken = "";
+    if (requestToken && response.status === 401 && nativeSessionToken === requestToken)
+      await forgetNativeSession(requestToken, true);
     const error = new Error(data?.message || `Erreur HTTP ${response.status}`);
     error.status = response.status;
     error.code = data?.error || "http_error";

@@ -11,13 +11,19 @@ export function roleForAccount(account) {
   if (["member", "reader"].includes(account?.role)) return "volunteer";
   return "";
 }
-export function renderRoleEntry(state, { apiUrl = "", error = "", loading = false } = {}) {
+export function rememberSessionField(enabled, checked = false) {
+  return enabled ? '<label class="check-row"><input type="checkbox" name="rememberSession" value="yes"'+(checked?' checked':'')+'> <span>Rester connecté sur cet appareil (30 jours)</span></label>' : "";
+}
+export function renderRoleEntry(state, { apiUrl = "", error = "", loading = false, rememberSessionAvailable = false, restoringSession = false, canRetrySession = false } = {}) {
   const home = '<button type="button" class="secondary" data-action="entry-home">Retour aux accès</button>';
   const title = '<header class="view-heading role-intro"><p class="eyebrow">Verger Associations</p><h1>Bienvenue dans votre association 🌱</h1><p>Choisissez votre accès. Les permissions dépendent de votre compte, et non du bouton sélectionné.</p></header>';
+  if (restoringSession) return title + '<article class="card"><p role="status">Vérification de votre session…</p></article>';
+  const remember = rememberSessionField(rememberSessionAvailable,state.rememberSession);
+  const retry = canRetrySession ? '<button type="button" class="secondary" data-action="entry-restore-session">Réessayer ma connexion</button>' : "";
   if (state.view === "choices") {
     return title + '<section class="entry-choices" aria-label="Choisir votre accès">' +
       ENTRY_ROLES.map(role => '<button type="button" class="entry-choice" data-action="entry-role" data-role="'+e(role.key)+'"><strong>'+e(role.title)+'</strong><span>'+e(role.detail)+'</span></button>').join("") +
-      '</section><div class="entry-actions"><button type="button" data-action="entry-accept">J’ai reçu un code de connexion</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button></div>';
+      '</section><div class="entry-actions">'+retry+'<button type="button" data-action="entry-accept">J’ai reçu un code de connexion</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button></div>';
   }
   const selected = ENTRY_ROLES.find(r => r.key === state.role) || ENTRY_ROLES[0];
   const prefix = title + '<article class="card entry-form"><h2>'+e(({accept:"Activer mon compte",login:"Connexion",recovery:"Récupérer mon accès",request:"Demander un accès"})[state.view] || selected.title)+'</h2>' +
@@ -38,7 +44,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
   if (state.view === "login") {
     return prefix + '<p>Connectez-vous avec votre compte personnel. Vos droits sont déterminés par le serveur.</p><form data-form="entry-login" class="form">'+domain+
       '<label>Adresse e-mail<input name="email" type="email" autocomplete="username" maxlength="254" value="'+e(state.email || '')+'" required></label>'+
-      '<label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label><button>Se connecter</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button></form>'+
+      '<label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>'+remember+'<button>Se connecter</button>'+retry+'<button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button></form>'+
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-accept">J’ai un code d’invitation</button>'+
       '<button type="button" class="secondary" data-action="entry-request">Demander un accès</button>'+
       home+'</div></article>';
@@ -58,7 +64,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
       '<div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Déjà un compte ? Se connecter</button>'+home+'</div></article>';
   }
   if (state.view === "accept") {
-    return prefix+'<p>Saisissez le dernier code personnel reçu par e-mail et créez votre mot de passe. Il servira à toutes vos prochaines connexions. Un ancien code utilisé ou remplacé ne fonctionne plus.</p><form data-form="entry-accept" class="form"><label>Code de connexion<input name="token" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="256"></label><label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><button>Activer mon compte</button></form><div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Retour à la connexion</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button>'+home+'</div></article>';
+    return prefix+'<p>Saisissez le dernier code personnel reçu par e-mail et créez votre mot de passe. Il servira à toutes vos prochaines connexions. Un ancien code utilisé ou remplacé ne fonctionne plus.</p><form data-form="entry-accept" class="form"><label>Code de connexion<input name="token" required autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="256"></label><label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>'+remember+'<button>Activer mon compte</button></form><div class="entry-actions"><button type="button" class="secondary" data-action="entry-login">Retour à la connexion</button><button type="button" class="secondary" data-action="entry-recovery">Mot de passe oublié / premier mot de passe</button>'+home+'</div></article>';
   }
   return title;
 }

@@ -3,6 +3,7 @@ import { empty, escapeHtml as e, formatDate, heading, stat } from "./helpers.js"
 import { meetingCard } from "./meetings.js";
 import { renderIdeas, renderResources, renderAttendance, renderVolunteers } from "./community.js";
 import { MODULES, DEFAULT_MODULES } from "./setup.js";
+import { rememberSessionField } from "./role-entry.js";
 
 export function renderView(name, state, context) {
   const renderers = { dashboard, members, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
@@ -117,6 +118,7 @@ function consultations(state, context) {
           <form data-form="account-login" class="form">
             <label>E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
             <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required minlength="12"></label>
+            ${rememberSessionField(context.rememberSessionAvailable)}
             <button>Se connecter</button>
           </form>
           <p class="muted">Organisation : <code>${e(state.organization?.id || "")}</code></p>
@@ -128,6 +130,7 @@ function consultations(state, context) {
             <label>Code d’invitation<input name="token" required autocomplete="off" value="${e(authority.inviteToken || "")}"></label>
             <label>Mot de passe personnel (12 caractères minimum)<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
             <label>Confirmez votre mot de passe<input name="passwordConfirm" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+            ${rememberSessionField(context.rememberSessionAvailable)}
             <button>Activer mon compte</button>
           </form>
         </article>

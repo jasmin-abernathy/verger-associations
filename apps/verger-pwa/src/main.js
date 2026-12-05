@@ -77,6 +77,7 @@ import {
   getPollResults,
   getPublicPollResults,
   getSession,
+  canRememberNativeSession,
   nativeChatSessionToken,
   listPolls,
   login as loginAccount,
@@ -99,6 +100,7 @@ const publicPollId = query.get("publicPoll") || "";
 let currentView = publicPollId ? "consultations" : "dashboard";
 let unreadContext = {token:"",organizationId:""};
 let messagingUnreadCount = 0;
+let restoringSession = !publicPollId && canRememberNativeSession();
 const initialAssociation = currentDoc()?.organization || {};
 const setup = {
   active: !publicPollId && initialAssociation.setupCompleted !== true,
@@ -369,6 +371,7 @@ function context() {
     nativePlatform,
     platformName,
     embeddedSimplex,
+    rememberSessionAvailable: canRememberNativeSession(),
     authority: authorityState,
     simplexLink: readSimplexLink(localStorage, handle.url),
     setupNeeded: currentDoc()?.organization?.setupCompleted !== true,
@@ -412,7 +415,7 @@ function render() {
     const active = panel.dataset.panel === (entryVisible || onboarding ? "dashboard" : currentView);
     panel.hidden = !active;
     if (active) panel.innerHTML = entryVisible
-      ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading})
+      ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading,rememberSessionAvailable:canRememberNativeSession(),restoringSession,canRetrySession:Boolean(!authorityState.account && nativeChatSessionToken())})
       : onboarding ? renderSetupWizard(setup, getApiBaseUrl()) : renderView(currentView, state, context());
   }
   for (const item of navItems) {
@@ -779,6 +782,7 @@ async function loadAuthority() {
   } catch (error) {
     authorityState.error = authorityMessage(error);
   } finally {
+    restoringSession = false;
     authorityState.loading = false;
     render();
   }
@@ -953,21 +957,23 @@ async function handleAuthorityForm(form, type, values) {
       return;
     }
     if (type === "entry-login") {
+      entry.rememberSession = values.rememberSession === "yes";
       entry.domain = selectedDomain(values);
       entry.email = String(values.email || "").trim();
       const { organization } = await organizationByDomain(entry.domain);
-      const data = await loginAccount({organizationId:organization.id,email:entry.email,password:values.password});
+      const data = await loginAccount({organizationId:organization.id,email:entry.email,password:values.password,rememberSession:entry.rememberSession});
       await enterAssociation(data);
       try { await refreshAuthorityPolls(); } catch {}
-      showToast("Compte connecté. Les données de gestion restent sur cet appareil.");
+      showToast(entry.rememberSession && !data.sessionRemembered ? "Connecté, mais la session n’a pas pu être mémorisée." : "Compte connecté.",entry.rememberSession && !data.sessionRemembered);
       render();
       return;
     }
     if (type === "entry-accept" || type === "account-accept-invite") {
       if (values.password !== values.passwordConfirm) throw new Error("Les mots de passe ne correspondent pas.");
-      const data = await acceptAccountInvitation({token:values.token,password:values.password});
+      entry.rememberSession = values.rememberSession === "yes";
+      const data = await acceptAccountInvitation({token:values.token,password:values.password,rememberSession:entry.rememberSession});
       await enterAssociation(data);
-      showToast("Compte activé. Utilisez désormais votre adresse e-mail et votre mot de passe.");
+      showToast(entry.rememberSession && !data.sessionRemembered ? "Compte activé, mais la session n’a pas pu être mémorisée." : "Compte activé.",entry.rememberSession && !data.sessionRemembered);
       render();
       void refreshAuthorityPolls().then(render).catch(() => {});
       return;
@@ -984,10 +990,11 @@ async function handleAuthorityForm(form, type, values) {
         organizationId: currentDoc().organization.id,
         email: values.email,
         password: values.password,
+        rememberSession: values.rememberSession === "yes",
       });
       await enterAssociation(data);
       await refreshAuthorityPolls();
-      showToast("Connexion réussie");
+      showToast(values.rememberSession === "yes" && !data.sessionRemembered ? "Connecté, mais la session n’a pas pu être mémorisée." : "Connexion réussie",values.rememberSession === "yes" && !data.sessionRemembered);
     }
 
     if (type === "access-approve") {
@@ -1391,6 +1398,7 @@ document.addEventListener("click", (event) => {
     render();
     return;
   }
+  if (action === "entry-restore-session") { if (!authorityState.loading) void loadAuthority(); return; }
   if (action === "entry-login") {entry.view="login";authorityState.error="";render();return;}
   if (action === "entry-request") {entry.view="request";authorityState.error="";render();return;}
   if (action === "entry-accept") {entry.view="accept";authorityState.error="";render();return;}
@@ -1489,6 +1497,18 @@ installButton.addEventListener("click", async () => {
   installButton.hidden = true;
 });
 window.addEventListener("appinstalled", () => { installButton.hidden = true; showToast("Verger Associations installé"); });
+window.addEventListener("verger-session-invalidated", () => {
+  if (!authorityState.account) return;
+  resetAuthorityView();
+  authorityState.account = null;
+  entry.view = "login";
+  authorityState.error = "Session terminée. Reconnectez-vous.";
+  currentView = "dashboard";
+  render();
+});
+window.addEventListener("online", () => {
+  if (!authorityState.account && nativeChatSessionToken() && !authorityState.loading && !publicPollId) void loadAuthority();
+});
 window.addEventListener("online", updateConnectionState);
 window.addEventListener("offline", updateConnectionState);
 window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", render);
