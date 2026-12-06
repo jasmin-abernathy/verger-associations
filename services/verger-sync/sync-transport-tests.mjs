@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { on, once } from "node:events";
 import { test } from "node:test";
+import { mkdtempSync, writeFileSync, chmodSync, unlinkSync, symlinkSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { governanceHttpsEnabled } from "./pilot-governance-config.js";
 import { WebSocket } from "ws";
 import { openAuthorityDatabase } from "./authority-db.js";
 import { createOrganization, createAccount, createSession, revokeSession } from "./consultations-service.js";
@@ -186,4 +190,30 @@ test("dossiers partagés : gestion par le bureau, contribution du membre, lectur
   assert.equal(Object.values(last.actions)[0].text, "Publier le compte rendu");
   assert.deepEqual(await reader.receive(), last);
   assert.deepEqual(await member.receive(), last);
+});
+
+test("Private marker enables only its database and explicit environment overrides it", () => {
+  const dir=mkdtempSync(path.join(tmpdir(),"verger-https-flag-"));
+  try {
+    const db=path.join(dir,"authority.sqlite");
+    const flag=db+".governance-https.enabled";
+    assert.equal(governanceHttpsEnabled(db,{}),false);
+    assert.equal(governanceHttpsEnabled(db,{VERGER_GOVERNANCE_HTTPS_TEST:"true"}),true);
+    writeFileSync(flag,"enabled\n",{mode:0o600});
+    assert.equal(governanceHttpsEnabled(db,{}),true);
+    assert.equal(governanceHttpsEnabled(path.join(dir,"other.sqlite"),{}),false);
+    assert.equal(governanceHttpsEnabled(db,{VERGER_GOVERNANCE_HTTPS_TEST:"false"}),false);
+    chmodSync(flag,0o644);
+    assert.equal(governanceHttpsEnabled(db,{}),false);
+    chmodSync(flag,0o600);
+    writeFileSync(flag,"invalid\n");
+    assert.equal(governanceHttpsEnabled(db,{}),false);
+    unlinkSync(flag);
+    const target=path.join(dir,"other-flag");
+    writeFileSync(target,"enabled\n",{mode:0o600});
+    symlinkSync(target,flag);
+    assert.equal(governanceHttpsEnabled(db,{}),false);
+    unlinkSync(flag);
+    assert.equal(governanceHttpsEnabled(db,{}),false);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });

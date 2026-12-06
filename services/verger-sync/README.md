@@ -201,9 +201,15 @@ Le mode HTTPS peut être activé explicitement sur le pilote autorisé après
 recette isolée, sauvegarde SQLite en ligne et vérification des droits. Le champ
 `sharedGovernanceTransport: "https"` dans `/health` indique son activation ;
 `syncProvisioned: false` concerne toujours l'ancien service Automerge.
-Ne pas renseigner de jeton Sync partagé pour ce mode. Pour désactiver le
-transport, retirer `VERGER_GOVERNANCE_HTTPS_TEST=true` et redémarrer le service,
-sans supprimer la table `shared_governance` ni restaurer une base ancienne.
+Ne pas renseigner de jeton Sync partagé pour ce mode. Si Passenger ne
+transmet pas les variables Apache, créer hors webroot, à côté de la base,
+le fichier privé `<chemin-base>.governance-https.enabled` (propriétaire du
+processus, mode 0600, contenu exact `enabled` suivi d’un saut de ligne).
+Ce marqueur concerne uniquement cette base. La variable explicite
+`VERGER_GOVERNANCE_HTTPS_TEST=false` prévaut et désactive le mode.
+Pour revenir en arrière, retirer le marqueur et/ou la variable d’activation,
+puis redémarrer le service sans supprimer la table `shared_governance`
+ni restaurer une base ancienne.
 Les paramètres du serveur Automerge historique restent réservés à une instance
 indépendante à jeton partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
 contient le modèle métier dans `apps/verger-pwa/src/domain.js`.
