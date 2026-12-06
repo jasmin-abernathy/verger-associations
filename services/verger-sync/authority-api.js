@@ -33,11 +33,19 @@ function organizationMemberCount(db, organizationId) {
   return db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE organization_id=? AND active=1 AND deleted_at IS NULL").get(organizationId).n;
 }
 
+function organizationModules(db, organizationId) {
+  try {
+    const modules = JSON.parse(db.prepare("SELECT modules_json FROM organizations WHERE id = ?").get(organizationId)?.modules_json);
+    return Array.isArray(modules) ? modules.filter(module => typeof module === "string") : [];
+  } catch { return []; }
+}
+
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
     theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
   profile.memberCount = organizationMemberCount(db, account.organizationId);
+  profile.memberDirectoryEnabled = organizationModules(db, account.organizationId).includes("members");
   return profile;
 }
 
@@ -307,6 +315,36 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const account = request.account;
       if (account.needsPassword) throw new AuthorityError(403,"password_required","Définissez d’abord votre mot de passe.");
       response.json({organizationId:account.organizationId,memberCount:organizationMemberCount(db,account.organizationId)});
+    } catch (error) { next(error); }
+  });
+
+  // Opt-in directory, separate from the private administrative account registry.
+  app.get("/api/v1/organization/member-directory", withSession(db), (request, response, next) => {
+    try {
+      const account = request.account;
+      if (!account.active || account.needsPassword) throw new AuthorityError(403, "forbidden", "Accès réservé aux comptes actifs.");
+      const organizationId = account.organizationId;
+      const enabled = organizationModules(db, organizationId).includes("members");
+      const result = { organizationId, enabled };
+      if (enabled && request.query.includeMembers === "1") {
+        result.members = db.prepare(`SELECT display_name AS displayName, role FROM accounts
+          WHERE organization_id = ? AND active = 1 AND deleted_at IS NULL
+          ORDER BY display_name COLLATE NOCASE, role`).all(organizationId);
+      }
+      response.set("Cache-Control", "no-store").json(result);
+    } catch (error) { next(error); }
+  });
+
+  app.patch("/api/v1/organization/member-directory", withSession(db), (request, response, next) => {
+    try {
+      const { organizationId, role, needsPassword, active } = request.account;
+      if (!active || role !== "administrator" || needsPassword) throw new AuthorityError(403, "forbidden", "Réglages réservés à l’administration.");
+      const { enabled } = request.body || {};
+      if (typeof enabled !== "boolean") throw new AuthorityError(400, "invalid_module", "Choisissez un état valide pour l’annuaire.");
+      const modules = organizationModules(db, organizationId).filter(module => module !== "members");
+      if (enabled) modules.push("members");
+      db.prepare("UPDATE organizations SET modules_json = ? WHERE id = ?").run(JSON.stringify(modules), organizationId);
+      response.set("Cache-Control", "no-store").json({ organizationId, enabled });
     } catch (error) { next(error); }
   });
 
