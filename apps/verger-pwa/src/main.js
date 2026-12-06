@@ -350,7 +350,7 @@ async function handleSetupForm(form, type, values) {
       entry.view = "inside";
       authorityState.account = data.account;
       authorityState.themeColor = normalizeAssociationColor(data.organization.themeColor);
-      authorityState.memberDirectoryEnabled = Array.isArray(data.organization.modules) && data.organization.modules.includes("members");
+      authorityState.memberDirectoryEnabled = data.organization.memberDirectoryEnabled === true;
       refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
@@ -713,7 +713,7 @@ async function handleForm(form) {
           authorityState.organization = result.organization;
         }
         if (!isCurrentAssociation(account, account.organizationId)) return;
-        if (authorityState.memberDirectoryEnabled !== modules.includes("members")) await saveMemberDirectory(account, modules.includes("members"));
+        if ((authorityState.memberDirectoryEnabled === true) !== modules.includes("members")) await saveMemberDirectory(account, modules.includes("members"));
         if (!isCurrentAssociation(account, account.organizationId)) return;
       } catch (error) {
         showToast(error.message, true);

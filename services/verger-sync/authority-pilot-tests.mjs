@@ -146,7 +146,7 @@ test("Member directory is opt-in, read-only and isolated from private account da
   const member = make("member");
   const reader = make("reader");
   const outsider = make("administrator", otherId);
-  db.prepare("UPDATE organizations SET modules_json=? WHERE id=?").run(JSON.stringify(["chat", "meetings"]), organizationId);
+  db.prepare("UPDATE organizations SET modules_json=? WHERE id=?").run(JSON.stringify(["members", "chat", "meetings"]), organizationId);
   const inactive = createAccount(db, {organizationId, email:"inactive@example.test", role:"member", password:"mot-de-passe-initial"});
   db.prepare("UPDATE accounts SET active=0,display_name='Inactive' WHERE id=?").run(inactive.id);
   const app = createAuthorityPilotApp({db, registrationDomains:["association-test.fr"]});
@@ -177,7 +177,7 @@ test("Member directory is opt-in, read-only and isolated from private account da
     assert.equal((await call("accounts", member)).status, 403);
     assert.equal((await call(dir, admin, {enabled:false})).status, 200);
     assert.deepEqual(await (await call(dir+"?includeMembers=1", member)).json(), {organizationId, enabled:false});
-    assert.deepEqual(JSON.parse(db.prepare("SELECT modules_json FROM organizations WHERE id=?").get(organizationId).modules_json), ["chat","meetings"]);
+    assert.deepEqual(JSON.parse(db.prepare("SELECT modules_json FROM organizations WHERE id=?").get(organizationId).modules_json), ["members","chat","meetings"]);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

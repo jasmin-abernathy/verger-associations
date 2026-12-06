@@ -171,6 +171,20 @@ Le serveur refuse de démarrer sans base SQLite privée et sans liste explicite 
 
 Pour l'APK Verger avec SimpleX intégré, le serveur peut être saisi à l'étape « Responsable » (`https://app.lepotager.org/verger-api`, sans `/api/v1` : l'application ajoute le suffixe). Les origines natives différentes de l'APK Capacitor classique ne doivent pas être confondues. La synchronisation multi-appareil n'est **pas activée** par ce pilote. Ne pas présenter cette API comme un service multi-associations prêt pour la production.
 
+### Recette du transport multi-appareil
+
+Sur une instance de recette isolée, `VERGER_SYNC_TRANSPORT_TEST=true` active la
+délivrance de tickets via `POST /api/v1/sync/ticket` et la négociation WebSocket
+sur `<préfixe>/sync`. La requête HTTP utilise la session Verger. L’ouverture
+WebSocket présente deux sous-protocoles, `verger-sync-v1` puis le ticket éphémère,
+depuis une origine autorisée. La réponse négocie seulement `verger-sync-v1` et
+confirme l’ouverture avec une trame `ready`. Après révocation de la session,
+le serveur ferme la connexion.
+
+Le test de recette ne transmet aucun document. Le pilote de production garde
+la configuration par défaut. Les paramètres du serveur Automerge historique
+sont réservés à une instance indépendante à jeton partagé.
+
 ### Contrôles d'hébergement pour le pilote
 
 Le répertoire de la base et ses fichiers sont privés (permissions répertoire `0700`, base SQLite et journaux `0600` ; umask du processus Node `0077`). Sur o2switch/LiteSpeed, installer dans le `.htaccess` de la **seule URI Passenger `/verger-api`** une redirection permanente `308` vers `https://app.lepotager.org`, sans changer le `.htaccess` parent ni les directives Passenger. Tester un GET non mis en cache et un POST en HTTP : tous deux doivent répondre `308`. Le GET `/verger-api/health` en HTTPS doit répondre `200`. Attention au cache LiteSpeed : un ancien GET `/health` peut être renvoyé avant expiration, raison pour laquelle le test utilise une URL avec paramètre unique.

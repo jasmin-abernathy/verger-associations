@@ -10,6 +10,7 @@ export function createAuthorityPilotApp({
   nativeOrigins = [],
   deliverPasswordReset,
   deliverMail,
+  issueTransportTicket,
 } = {}) {
   if (!db) throw new Error("Pilot database required");
   const allowedDomains = new Set((registrationDomains || []).map(domain => normalizeDomain(domain)));
@@ -40,7 +41,7 @@ export function createAuthorityPilotApp({
     }
     next();
   });
-  mountAuthorityApi(app, { db, cookieSecure: true, allowedOrigins, nativeOrigins, deliverPasswordReset, deliverMail });
+  mountAuthorityApi(app, { db, cookieSecure: true, allowedOrigins, nativeOrigins, deliverPasswordReset, deliverMail, issueTransportTicket });
   app.get("/health", (_request, response) => {
     response.json({ ok: true, service: "verger-authority-pilot", syncProvisioned: false });
   });
