@@ -131,3 +131,56 @@ test("Only an active administrator can set the shared color of their association
     db.close();
   }
 });
+
+
+test("Member directory is opt-in, read-only and isolated from private account data", async () => {
+  const db = openAuthorityDatabase(":memory:");
+  const organizationId = createOrganization(db, {name:"Première association"});
+  const otherId = createOrganization(db, {name:"Seconde association"});
+  const make = (role, id = organizationId) => {
+    const account = createAccount(db, {organizationId:id, email:role+"@example.test", role, password:"mot-de-passe-initial"});
+    db.prepare("UPDATE accounts SET display_name = ? WHERE id = ?").run(role === "administrator" ? "Présidence" : role, account.id);
+    return createSession(db, account).token;
+  };
+  const admin = make("administrator");
+  const member = make("member");
+  const reader = make("reader");
+  const outsider = make("administrator", otherId);
+  db.prepare("UPDATE organizations SET modules_json=? WHERE id=?").run(JSON.stringify(["chat", "meetings"]), organizationId);
+  const inactive = createAccount(db, {organizationId, email:"inactive@example.test", role:"member", password:"mot-de-passe-initial"});
+  db.prepare("UPDATE accounts SET active=0,display_name='Inactive' WHERE id=?").run(inactive.id);
+  const app = createAuthorityPilotApp({db, registrationDomains:["example.test"]});
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const call = (path, token, body) => fetch(origin + "/api/v1/" + path, {
+    method: body === undefined ? "GET" : "PATCH",
+    headers: {...(token ? {Authorization:"Bearer "+token} : {}), "Content-Type":"application/json", Origin:origin},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const dir = "organization/member-directory";
+  try {
+    assert.equal((await call(dir+"?includeMembers=1", null)).status, 401);
+    assert.deepEqual(await (await call(dir+"?includeMembers=1", member)).json(), {organizationId, enabled:false});
+    assert.equal((await call(dir, member, {enabled:true})).status, 403);
+    assert.equal((await call(dir, admin, {enabled:"yes"})).status, 400);
+    assert.deepEqual(await (await call(dir, admin, {enabled:true, organizationId:otherId})).json(), {organizationId, enabled:true});
+    assert.deepEqual(await (await call(dir, member)).json(), {organizationId, enabled:true});
+    const response = await call(dir+"?includeMembers=1", reader);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const result = await response.json();
+    assert.equal(result.members.length, 3);
+    assert.deepEqual(result.members.map(m=>m.role).sort(), ["administrator","member","reader"]);
+    for (const row of result.members) assert.deepEqual(Object.keys(row).sort(), ["displayName","role"]);
+    assert.deepEqual(await (await call(dir+"?includeMembers=1", outsider)).json(), {organizationId:otherId, enabled:false});
+    assert.equal((await call("accounts", member)).status, 403);
+    assert.equal((await call(dir, admin, {enabled:false})).status, 200);
+    assert.deepEqual(await (await call(dir+"?includeMembers=1", member)).json(), {organizationId, enabled:false});
+    assert.deepEqual(JSON.parse(db.prepare("SELECT modules_json FROM organizations WHERE id=?").get(organizationId).modules_json), ["chat","meetings"]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+  }
+});
