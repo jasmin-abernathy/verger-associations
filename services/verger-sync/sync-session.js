@@ -7,7 +7,7 @@ export const SYNC_TICKET_TTL_MS = 45_000;
 const MAX_PENDING_PER_SESSION = 4;
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
 const actorQuery = `SELECT s.id AS sessionId, a.id AS accountId,
-    a.organization_id AS organizationId, a.role AS role
+    a.organization_id AS organizationId, a.role AS role, a.display_name AS displayName
   FROM sessions s JOIN accounts a ON a.id = s.account_id
   WHERE a.active = 1 AND a.deleted_at IS NULL
     AND a.password_hash != 'invitation-only' AND s.expires_at > ?`;

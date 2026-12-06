@@ -79,6 +79,12 @@ function validMessagingLink(value) {
 const COOKIE = "verger_session";
 
 export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail, issueTransportTicket }) {
+  function organizationFor(account) {
+    const profile = organizationProfile(db, account);
+    if (issueTransportTicket) profile.sharedGovernance = true;
+    return profile;
+  }
+
   async function sendMail(delivery) {
     if (!deliverMail) return false;
     try { await deliverMail(delivery); return true; }
@@ -143,7 +149,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       db.prepare("UPDATE organizations SET logo_data_url = ? WHERE id = ? AND (? = 0 OR logo_data_url IS NULL)")
         .run(logoDataUrl, request.account.organizationId, onlyIfMissing === true ? 1 : 0);
-      response.json({ organization: organizationProfile(db, request.account) });
+      response.json({ organization: organizationFor(request.account) });
     } catch (error) { next(error); }
   });
 
@@ -227,7 +233,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const account = authenticateAccount(db, request.body || {});
       const session = createSession(db, account);
       setSessionCookie(response, session.token, session.expiresAt, cookieSecure);
-      response.json({ account, organization: organizationProfile(db, account) });
+      response.json({ account, organization: organizationFor(account) });
     } catch (error) { next(error); }
   });
 
@@ -235,7 +241,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     try {
       const account = authenticateAccount(db, request.body || {});
       const session = createSession(db, account);
-      response.json({ account, organization: organizationProfile(db, account), sessionToken: session.token, expiresAt: session.expiresAt });
+      response.json({ account, organization: organizationFor(account), sessionToken: session.token, expiresAt: session.expiresAt });
     } catch (error) { next(error); }
   });
 
@@ -272,7 +278,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       db.prepare("UPDATE organizations SET name = ?, description = ? WHERE id = ?")
         .run(name.trim(), description.trim(), request.account.organizationId);
-      response.json({ organization: organizationProfile(db, request.account) });
+      response.json({ organization: organizationFor(request.account) });
     } catch (error) { next(error); }
   });
 
@@ -293,7 +299,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   }
 
   app.get("/api/v1/session", withSession(db), (request, response) => {
-    response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+    response.json({ account: request.account, organization: organizationFor(request.account) });
   });
 
   app.get("/api/v1/organization/theme", withSession(db), (request, response, next) => {
@@ -575,7 +581,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const email = String(request.body?.email || "").trim().toLowerCase();
       if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthorityError(400, "invalid_email", "Adresse e-mail invalide.");
       const existing = db.prepare("SELECT id, email, active, password_hash FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email);
-      const org = organizationProfile(db, actor);
+      const org = organizationFor(actor);
       if (existing) {
         if (!existing.active) throw new AuthorityError(409, "account_disabled", "Ce compte est désactivé.");
         if (existing.password_hash === "invitation-only") {
@@ -603,7 +609,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       const { account, session } = acceptInvitation(db, { ...request.body, createLoginSession: true });
       setSessionCookie(response, session.token, session.expiresAt, cookieSecure);
-      const organization = organizationProfile(db, account);
+      const organization = organizationFor(account);
       response.status(201).json({ account, organization });
     } catch (error) { next(error); }
   });
@@ -614,7 +620,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
         return response.status(429).json({ error: "rate_limited", message: "Trop de tentatives. Réessayez plus tard." });
       }
       const { account, session } = acceptInvitation(db, { ...request.body, createLoginSession: true });
-      const organization = organizationProfile(db, account);
+      const organization = organizationFor(account);
       response.status(201).json({ account, organization, sessionToken: session.token, expiresAt: session.expiresAt });
     } catch (error) { next(error); }
   });

@@ -112,6 +112,10 @@ export function resendInvitation({ email, role, memberId }) {
 }
 
 export function listAssociationAccounts() { return request("/accounts"); }
+export function getGovernanceTicket() {
+  return request("/sync/ticket", { method:"POST", body:{} });
+}
+
 export function getOrganizationMemberCount() { return request("/organization/member-count"); }
 export function getMemberDirectory(includeMembers = false) {
   return request("/organization/member-directory" + (includeMembers ? "?includeMembers=1" : ""));

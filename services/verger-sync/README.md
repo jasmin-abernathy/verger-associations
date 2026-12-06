@@ -181,9 +181,18 @@ depuis une origine autorisée. La réponse négocie seulement `verger-sync-v1` e
 confirme l’ouverture avec une trame `ready`. Après révocation de la session,
 le serveur ferme la connexion.
 
-Le test de recette ne transmet aucun document. Le pilote de production garde
-la configuration par défaut. Les paramètres du serveur Automerge historique
-sont réservés à une instance indépendante à jeton partagé.
+Le transport de recette conserve un espace indépendant pour les réunions, les
+décisions et les actions. Une trame `read` demande l’état actuel. Les écritures
+indiquent une commande, sa révision et les champs à traiter. Le serveur applique
+l’opération et diffuse l’état aux sessions valides de la même association. Le
+bureau et l’administration gèrent les dossiers. Les membres contribuent aux
+propositions ouvertes. Les lecteurs consultent. Les documents locaux existants
+restent sur leurs appareils.
+
+Le pilote de production garde la configuration par défaut. Les paramètres du
+serveur Automerge historique sont réservés à une instance indépendante à jeton
+partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
+contient le modèle métier dans `apps/verger-pwa/src/domain.js`.
 
 ### Contrôles d'hébergement pour le pilote
 

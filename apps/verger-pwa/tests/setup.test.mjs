@@ -1,3 +1,4 @@
+import { governanceSocketUrl } from "../src/shared-governance.js";
 import { createActivityAlerts } from "../src/activity-alerts.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -320,4 +321,33 @@ test("Header prioritizes the association name over the application name", async 
   assert.match(html, /<strong id="org-name-header">[^<]*<\/strong>\s*<span class="brand-app-name">Verger Associations<\/span>/);
   assert.equal((html.match(/id="org-name-header"/g) || []).length, 1);
   assert.match(css, /\.brand \.brand-app-name\s*\{[^}]*font-weight:\s*400/);
+});
+
+test("Shared dossiers preserve the local view and expose forms according to role", () => {
+  const local = createInitialState("Association");
+  const shared = createInitialState("Association");
+  shared.meetings.meeting = {
+    id:"meeting", title:"Réunion partagée", agenda:{ point:{id:"point", text:"Ordre du jour"} },
+    proposals:{ proposal:{id:"proposal", title:"Proposition", status:"draft", contributions:{}} },
+  };
+  shared.actions.action = {id:"action", text:"Action partagée"};
+  const snapshot = {meetings:shared.meetings, actions:shared.actions};
+  const context = (role, selected = true) => ({
+    sharedGovernance:{available:true, selected, connected:true, snapshot},
+    authority:{account:{role}},
+  });
+  const member = renderView("meetings", local, context("member"));
+  const reader = renderView("meetings", local, context("reader"));
+  const bureau = renderView("meetings", local, context("facilitator"));
+  assert.match(member, /Réunion partagée/);
+  assert.match(member, /data-form="contribution"/);
+  assert.doesNotMatch(member, /name="author"|data-form="decision"|data-form="meeting"/);
+  assert.doesNotMatch(reader, /data-form="contribution"/);
+  assert.match(bureau, /data-form="decision"/);
+  assert.doesNotMatch(renderView("actions", local, context("member")), /data-form="action/);
+  const localView = renderView("meetings", local, context("member", false));
+  assert.doesNotMatch(localView, /Réunion partagée/);
+  assert.match(localView, /data-form="meeting"/);
+  assert.equal(governanceSocketUrl("https://example.fr/verger-api/api/v1", "https://example.fr"),"wss://example.fr/verger-api/sync");
+  assert.throws(() => governanceSocketUrl("http://example.fr/api/v1", "https://example.fr"));
 });

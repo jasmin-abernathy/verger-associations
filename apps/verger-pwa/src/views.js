@@ -1,3 +1,4 @@
+import { governancePermissions, sharedGovernanceViews } from "./shared-governance.js";
 import { moduleIcon } from "./module-icons.js";
 import { DECISION_METHODS, WELCOME_STEPS, activeRecords, counts } from "./domain.js";
 import { empty, escapeHtml as e, formatDate, heading, stat } from "./helpers.js";
@@ -16,6 +17,18 @@ export function renderView(name, state, context) {
   const renderers = { dashboard, members, directory, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
   if (["members", "welcome", "settings"].includes(name) && (context.authority?.account?.role !== "administrator" || context.authority.account.organizationId !== state.organization?.id)) {
     return heading("Accès réservé", "Cette page est réservée aux responsables de l'association.");
+  }
+  const shared = context.sharedGovernance;
+  if (shared?.available && sharedGovernanceViews.includes(name)) {
+    const buttons = `<div class="button-row"><button type="button" class="secondary" data-action="governance-toggle" aria-pressed="${shared.selected}">${shared.selected ? "Voir les dossiers de cet appareil" : "Ouvrir les dossiers partagés"}</button>${shared.selected && shared.connected ? '<button type="button" class="secondary" data-action="governance-refresh">Actualiser les dossiers</button>' : ""}</div>`;
+    if (!shared.selected) return buttons + (renderers[name]?.(state, context) || "");
+    if (!shared.connected) {
+      return buttons + heading("Dossiers partagés", "") + `<article class="card"><p role="status">${e(shared.error || "Connexion à l’espace partagé…")}</p>${shared.error ? '<button type="button" data-action="governance-reconnect">Réessayer</button>' : ""}</article>`;
+    }
+    const visibleState = {...state, meetings:shared.snapshot.meetings, actions:shared.snapshot.actions};
+    return buttons + (renderers[name]?.(visibleState, {
+      ...context, permissions:governancePermissions(context.authority.account.role),
+    }) || "");
   }
   return renderers[name]?.(state, context) || "";
 }
@@ -65,11 +78,11 @@ function welcome(state) {
       <div class="form">${Object.entries(WELCOME_STEPS).map(([step, label]) => `<label><input type="checkbox" data-member-id="${e(member.id)}" data-welcome-step="${step}" ${member.welcome?.[step] ? "checked" : ""}> ${label}</label>`).join("")}</div></article>`).join("") : empty("Ajoutez d’abord un membre.")}</div>`;
 }
 
-function meetings(state) {
+function meetings(state, { permissions } = {}) {
   const list = activeRecords(state.meetings).reverse();
   return `${heading("Réunions", "Préparer, délibérer, décider et créer les suites dans le même espace.")}
-    <article class="card"><h2>Nouvelle réunion</h2><form data-form="meeting" class="form inline"><label>Titre<input name="title" required maxlength="180"></label><label>Date<input name="date" type="date"></label><button>Créer</button></form></article>
-    <div class="stack">${list.length ? list.map(meetingCard).join("") : empty("Aucune réunion pour le moment.")}</div>`;
+    ${permissions?.manage === false ? "" : `<article class="card"><h2>Nouvelle réunion</h2><form data-form="meeting" class="form inline"><label>Titre<input name="title" required maxlength="180"></label><label>Date<input name="date" type="date"></label><button>Créer</button></form></article>`}
+    <div class="stack">${list.length ? list.map(meeting => meetingCard(meeting, permissions)).join("") : empty("Aucune réunion pour le moment.")}</div>`;
 }
 
 function decisions(state, context) {
@@ -78,13 +91,14 @@ function decisions(state, context) {
     ${list.length ? `<div class="stack">${list.map(({meeting,proposal}) => `<article class="card"><div class="card-head"><div><h2>${e(proposal.title)}</h2><p class="muted">${e(meeting.title)} · ${formatDate(meeting.date)}</p></div><span class="badge status-${e(proposal.status)}">${proposal.status === "accepted" ? "Adoptée" : "Rejetée"}</span></div><p><strong>Méthode :</strong> ${e(DECISION_METHODS[proposal.decisionMethod] || "Autre")}</p>${proposal.decisionText ? `<p>${e(proposal.decisionText)}</p>` : `<p class="warning">Formulation finale à compléter.</p>`}</article>`).join("")}</div>` : empty("Aucune décision enregistrée.")}`;
 }
 
-function actions(state) {
+function actions(state, { permissions } = {}) {
   const list = activeRecords(state.actions);
   const archived = archivedRecords(state.actions);
   const meetingsList = activeRecords(state.meetings);
+  const manage = permissions?.manage !== false;
   return `${heading("Actions", "Les suites de réunion et les tâches quotidiennes au même endroit.")}
-    <div class="grid-2"><article class="card"><h2>Actions</h2>${list.length ? `<div class="stack">${list.map((action) => actionEditor(action, state)).join("")}</div>` : empty("Aucune action.")}${archivedList("Actions archivées", archived, "actions", (item) => item.text)}</article>
-    <article class="card"><h2>Nouvelle action</h2><form data-form="action" class="form"><label>Action<input name="text" required maxlength="1000"></label><label>Responsable<input name="owner" maxlength="120"></label><label>Échéance<input name="due" type="date"></label><label>Réunion liée<select name="meetingId"><option value="">Aucune</option>${meetingsList.map((m) => `<option value="${e(m.id)}">${e(m.title)}</option>`).join("")}</select></label><input type="hidden" name="proposalId" value=""><button>Ajouter</button></form></article></div>`;
+    <div class="grid-2"><article class="card"><h2>Actions</h2>${list.length ? `<div class="stack">${list.map((action) => actionEditor(action, state, manage)).join("")}</div>` : empty("Aucune action.")}${manage ? archivedList("Actions archivées", archived, "actions", (item) => item.text) : ""}</article>
+    ${manage ? `<article class="card"><h2>Nouvelle action</h2><form data-form="action" class="form"><label>Action<input name="text" required maxlength="1000"></label><label>Responsable<input name="owner" maxlength="120"></label><label>Échéance<input name="due" type="date"></label><label>Réunion liée<select name="meetingId"><option value="">Aucune</option>${meetingsList.map((m) => `<option value="${e(m.id)}">${e(m.title)}</option>`).join("")}</select></label><input type="hidden" name="proposalId" value=""><button>Ajouter</button></form></article>` : ""}</div>`;
 }
 
 function events(state) {
@@ -408,7 +422,7 @@ function archivedList(title, items, collection, label) {
   return `<details class="archive-box"><summary>${e(title)} (${items.length})</summary><ul class="clean-list">${items.map((item) => `<li><strong>${e(label(item))}</strong><button type="button" class="text-button" data-action="archive-item" data-collection="${e(collection)}" data-id="${e(item.id)}" data-archived="false">Restaurer</button></li>`).join("")}</ul></details>`;
 }
 
-function actionEditor(action, state) {
+function actionEditor(action, state, manage) {
   const meeting = state.meetings?.[action.meetingId];
   let proposal = null;
   if (meeting && action.proposalId) proposal = meeting.proposals?.[action.proposalId];
@@ -416,7 +430,7 @@ function actionEditor(action, state) {
     meeting?.title && `Réunion : ${meeting.title}`,
     proposal?.title && `Décision : ${proposal.title}`,
   ].filter(Boolean).join(" · ");
-  return `<article class="subcard"><div class="check-row"><input type="checkbox" ${action.done ? "checked" : ""} data-toggle-action="${e(action.id)}" aria-label="Marquer ${e(action.text)} comme terminée"><div><strong class="${action.done ? "done" : ""}">${e(action.text)}</strong>${context ? `<span>${e(context)}</span>` : ""}</div></div><details><summary>Modifier</summary><form data-form="action-edit" data-id="${e(action.id)}" class="form"><label>Action<input name="text" required maxlength="1000" value="${e(action.text)}"></label><label>Responsable<input name="owner" maxlength="120" value="${e(action.owner || "")}"></label><label>Échéance<input name="due" type="date" value="${e(action.due || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="actions" data-id="${e(action.id)}" data-archived="true">Archiver</button></div></form></details></article>`;
+  return `<article class="subcard"><div class="check-row"><input type="checkbox" ${action.done ? "checked" : ""} ${manage ? "" : "disabled"} data-toggle-action="${e(action.id)}" aria-label="Marquer ${e(action.text)} comme terminée"><div><strong class="${action.done ? "done" : ""}">${e(action.text)}</strong>${context ? `<span>${e(context)}</span>` : ""}</div></div>${manage ? `<details><summary>Modifier</summary><form data-form="action-edit" data-id="${e(action.id)}" class="form"><label>Action<input name="text" required maxlength="1000" value="${e(action.text)}"></label><label>Responsable<input name="owner" maxlength="120" value="${e(action.owner || "")}"></label><label>Échéance<input name="due" type="date" value="${e(action.due || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="actions" data-id="${e(action.id)}" data-archived="true">Archiver</button></div></form></details>` : ""}</article>`;
 }
 
 function consultationCard(item) {

@@ -24,6 +24,9 @@ if (!path.isAbsolute(databaseFile) || !registrationDomains.length || !nativeOrig
 process.umask(0o077);
 const db = openAuthorityDatabase(databaseFile);
 const transportTestEnabled = process.env.VERGER_SYNC_TRANSPORT_TEST === "true";
+const governance = transportTestEnabled
+  ? (await import("./sync-governance.js")).createGovernanceStore(db)
+  : undefined;
 const app = createAuthorityPilotApp({ db, registrationDomains, allowedOrigins, nativeOrigins,
   issueTransportTicket: transportTestEnabled ? token => issueSyncTicket(db, token) : undefined,
   deliverMail: resetSender ? delivery => sendVergerEmail(resetSender, delivery) : undefined,
@@ -40,7 +43,7 @@ const server = publicApp.listen(port, "0.0.0.0", () => {
 });
 
 const stopSyncTransport = transportTestEnabled ? attachSyncTransport(server, {
-  db, path: publicPath + "/sync", origins: [...allowedOrigins, ...nativeOrigins],
+  db, path: publicPath + "/sync", origins: [...allowedOrigins, ...nativeOrigins], governance,
 }) : null;
 
 function shutdown() {
