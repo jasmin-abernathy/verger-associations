@@ -2,7 +2,17 @@
 
 Suite libre, sobre et **local-first** d’outils numériques destinés aux associations, collectifs, SCOP et SCIC.
 
-> **Statut : v0.4.0-alpha.1 en développement (non stable).** Le même client local-first vise désormais deux sorties : **PWA web** et **application Android Capacitor**. Le prototype Webxdc v0.2 reste conservé comme référence historique.
+## 📲 Télécharger l’application Android
+
+**[Télécharger directement l’APK — Verger Associations 0.4.13](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.13/verger-associations.apk)**
+
+[Notes de version et sources](https://github.com/jasmin-abernathy/verger-associations/releases/tag/v0.4.13) · [Toutes les versions](https://github.com/jasmin-abernathy/verger-associations/releases) · [Somme de contrôle SHA-256](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.13/SHA256SUMS.txt)
+
+Version pilote signée, pour Android ARM64 (environ 261 Mo). Pour une mise à jour, installez l’APK par-dessus votre installation Verger existante, sans désinstaller l’application. La synchronisation et certaines fonctions nécessitent une API serveur compatible ; la recette multi-appareils reste en cours. Les sources exactes du client, du serveur et de l’intégration Android/SimpleX sont indiquées dans la publication.
+
+[Découvrir Verger Associations, les offres d’hébergement et d’accompagnement](https://verger.lepotager.org/verger-associations.php).
+
+> **Statut : version pilote, non stable.** Le client métier est une PWA intégrée dans l’application Android avec SimpleX. La documentation d’architecture ci-dessous décrit principalement le socle historique ; le prototype Webxdc v0.2 reste conservé comme référence.
 
 ## Positionnement
 
