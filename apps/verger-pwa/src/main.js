@@ -39,7 +39,7 @@ import {
   syncToken,
   syncUrl,
 } from "./repo.js";
-import { accountRoleLabels, renderView } from "./views.js";
+import { accountRoleLabels, canConsultMembers, renderView } from "./views.js";
 import {
   getApiBaseUrl,
   getPublicWebUrl,
@@ -69,6 +69,8 @@ import {
   listMessagingMembers,
   listAssociationAccounts,
   getOrganizationMemberCount,
+  getMemberDirectory,
+  updateMemberDirectory,
   getOrganizationTheme,
   updateOrganizationTheme,
   changeAssociationAccountRole,
@@ -132,7 +134,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,themeColor:null,memberCount:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,themeColor:null,memberCount:null,memberDirectoryEnabled:null,memberDirectory:null,memberDirectoryError:false,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
   pollRoute = "";
   moreTab = "";
 }
@@ -166,6 +168,9 @@ let authorityState = {
   organization: null,
   themeColor: null,
   memberCount: null,
+  memberDirectoryEnabled: null,
+  memberDirectory: null,
+  memberDirectoryError: false,
   memberInvitation: null,
   accountInvitation: null,
   accessRequests: [],
@@ -231,7 +236,7 @@ window.addEventListener("popstate", (event) => {
       authorityState.results = null;
     }
     render();
-    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members","more","directory","settings"].includes(currentView)) checkAssociationAccounts();
     if (screen.poll && !authorityState.selectedPoll) void openAuthorityPoll(screen.poll);
   } finally {
     restoringNavigation = false;
@@ -345,6 +350,7 @@ async function handleSetupForm(form, type, values) {
       entry.view = "inside";
       authorityState.account = data.account;
       authorityState.themeColor = normalizeAssociationColor(data.organization.themeColor);
+      authorityState.memberDirectoryEnabled = Array.isArray(data.organization.modules) && data.organization.modules.includes("members");
       refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
@@ -398,6 +404,7 @@ function isAdministrator() {
 function viewAllowed(view, state = currentDoc()) {
   if (authorityState.account?.needsPassword) return view === "profile";
   if (view === "admin") return isAdministrator();
+  if (view === "directory") return canConsultMembers(state, authorityState);
   if (view === "profile") return Boolean(authorityState.account);
   if (["members", "welcome", "settings"].includes(view)) return isAdministrator();
   if (["dashboard", "more"].includes(view)) return true;
@@ -425,6 +432,7 @@ function render() {
   for (const panel of panels) {
     const active = panel.dataset.panel === (entryVisible || onboarding ? "dashboard" : currentView);
     panel.hidden = !active;
+    if (!active && panel.dataset.panel === "directory") panel.replaceChildren();
     if (active) panel.innerHTML = entryVisible
       ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading,rememberSessionAvailable:canRememberNativeSession(),restoringSession,canRetrySession:Boolean(!authorityState.account && nativeChatSessionToken())})
       : onboarding ? renderSetupWizard(setup, getApiBaseUrl()) : renderView(currentView, state, context());
@@ -693,6 +701,8 @@ async function handleForm(form) {
       return;
     }
     case "modules": {
+      const account = authorityState.account;
+      const modules = new FormData(form).getAll("module").filter(m => MODULES.some(([id]) => id === m));
       let logoDataUrl = "";
       try {
         const file = form.querySelector('input[name="logo"]')?.files?.[0];
@@ -702,12 +712,15 @@ async function handleForm(form) {
           if (!isAdministrator() || result.organization.id !== currentDoc()?.organization?.id) return;
           authorityState.organization = result.organization;
         }
+        if (!isCurrentAssociation(account, account.organizationId)) return;
+        if (authorityState.memberDirectoryEnabled !== modules.includes("members")) await saveMemberDirectory(account, modules.includes("members"));
+        if (!isCurrentAssociation(account, account.organizationId)) return;
       } catch (error) {
         showToast(error.message, true);
         return;
       }
       mutate((doc) => {
-        doc.organization.modules = new FormData(form).getAll("module").filter(m => MODULES.some(([id]) => id === m));
+        doc.organization.modules = modules;
         if (logoDataUrl) doc.organization.logoDataUrl = logoDataUrl;
         else if (values.removeLogo) delete doc.organization.logoDataUrl;
       }, "Personnalisation enregistrée");
@@ -931,10 +944,58 @@ async function saveAssociationTheme(form, color) {
   }
 }
 
+let directoryRequest = null;
+let directorySave = null;
+
+async function refreshMemberDirectory() {
+  const account = authorityState.account;
+  if (!account?.active || account.needsPassword || !isCurrentAssociation(account, account.organizationId) || directorySave === account) return;
+  const includeMembers = currentView === "directory";
+  if (directoryRequest?.account === account && (directoryRequest.includeMembers || !includeMembers)) return;
+  const pending = {account, includeMembers};
+  directoryRequest = pending;
+  try {
+    const data = await getMemberDirectory(includeMembers);
+    if (directoryRequest !== pending || !isCurrentAssociation(account, data.organizationId)) return;
+    if (typeof data.enabled !== "boolean") throw new Error("État invalide");
+    const enabledChanged = authorityState.memberDirectoryEnabled !== data.enabled;
+    const members = data.enabled && includeMembers && currentView === "directory" && Array.isArray(data.members) ? data.members : null;
+    const membersChanged = JSON.stringify(authorityState.memberDirectory) !== JSON.stringify(members);
+    const hadError = authorityState.memberDirectoryError;
+    authorityState.memberDirectoryEnabled = data.enabled;
+    authorityState.memberDirectory = members;
+    authorityState.memberDirectoryError = false;
+    if (currentView === "settings" && enabledChanged) {
+      const field = document.querySelector('[data-form="modules"] input[name="module"][value="members"]');
+      if (field && field.checked === field.defaultChecked) field.checked = field.defaultChecked = data.enabled;
+    }
+    if ((currentView === "more" && enabledChanged) || (currentView === "directory" && (enabledChanged || membersChanged || hadError))) render();
+  } catch {
+    if (directoryRequest !== pending || !isCurrentAssociation(account, account.organizationId)) return;
+    const changed = !authorityState.memberDirectoryError || authorityState.memberDirectory !== null;
+    authorityState.memberDirectory = null;
+    authorityState.memberDirectoryError = true;
+    if (changed && currentView === "directory") render();
+  } finally { if (directoryRequest === pending) directoryRequest = null; }
+}
+
+async function saveMemberDirectory(account, enabled) {
+  directoryRequest = null;
+  directorySave = account;
+  try {
+    const data = await updateMemberDirectory(enabled);
+    if (!isCurrentAssociation(account, data.organizationId)) return;
+    authorityState.memberDirectoryEnabled = data.enabled;
+    authorityState.memberDirectory = null;
+    authorityState.memberDirectoryError = false;
+  } finally { if (directorySave === account) directorySave = null; }
+}
+
 function checkAssociationAccounts() {
   if (document.hidden) return;
   void refreshAssociationTheme();
   void refreshActivityConsultations();
+  if (["more","directory","settings"].includes(currentView)) void refreshMemberDirectory();
   if (currentView === "dashboard") void refreshAssociationMemberCount();
   if (["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
 }
@@ -964,6 +1025,7 @@ async function applyOrganizationProfile(profile) {
   if (!profile || profile.id !== local?.id) return;
   authorityState.organization = profile;
   authorityState.themeColor = normalizeAssociationColor(profile.themeColor);
+  authorityState.memberDirectoryEnabled = typeof profile.memberDirectoryEnabled === "boolean" ? profile.memberDirectoryEnabled : null;
   if (Number.isSafeInteger(profile.memberCount) && profile.memberCount >= 0) authorityState.memberCount = profile.memberCount;
   if (profile.logoDataUrl === null && local.logoDataUrl && isAdministrator()) {
     try {
@@ -1306,6 +1368,9 @@ async function logOutAuthority() {
   authorityState.organization = null;
   authorityState.themeColor = null;
   authorityState.memberCount = null;
+  authorityState.memberDirectoryEnabled = null;
+  authorityState.memberDirectory = null;
+  authorityState.memberDirectoryError = false;
   authorityState.memberInvitation = null;
   authorityState.accountInvitation = null;
   authorityState.accessRequests = [];
@@ -1512,7 +1577,7 @@ for (const item of navItems) {
     currentView = item.dataset.view;
     render();
     if (currentView === "admin") checkAccessRequests();
-    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members","more","directory","settings"].includes(currentView)) checkAssociationAccounts();
     document.getElementById("content")?.focus({ preventScroll: true });
   });
 }
@@ -1642,7 +1707,7 @@ document.addEventListener("click", (event) => {
     if (button.dataset.view === "chat" && embeddedSimplex) { openEmbeddedChat(); return; }
     currentView = button.dataset.view;
     if (currentView === "admin") checkAccessRequests();
-    if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
+    if (["dashboard","admin","members","more","directory","settings"].includes(currentView)) checkAssociationAccounts();
     if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
     const focusTarget = button.dataset.focus && document.getElementById(button.dataset.focus);
@@ -1663,6 +1728,7 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  if (action === "refresh-member-directory") { if (viewAllowed("directory")) void refreshMemberDirectory(); return; }
   if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }
   if (action === "refresh-access-requests") { checkAccessRequests(); return; }
   if (action === "refresh-messaging-members") { void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true)); return; }
