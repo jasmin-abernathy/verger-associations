@@ -78,10 +78,11 @@ function validMessagingLink(value) {
 
 const COOKIE = "verger_session";
 
-export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail, issueTransportTicket }) {
+export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail, issueTransportTicket, governanceHttps }) {
   function organizationFor(account) {
     const profile = organizationProfile(db, account);
-    if (issueTransportTicket) profile.sharedGovernance = true;
+    if (issueTransportTicket || governanceHttps) profile.sharedGovernance = true;
+    if (governanceHttps) profile.sharedGovernanceTransport = "https";
     return profile;
   }
 
@@ -294,6 +295,26 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     app.post("/api/v1/sync/ticket", withSession(db), (request, response, next) => {
       try {
         response.json(issueTransportTicket(request.sessionToken));
+      } catch (error) { next(error); }
+    });
+  }
+
+  if (governanceHttps) {
+    function governanceAccount(request) {
+      if (request.account.needsPassword) throw new AuthorityError(403, "forbidden", "Choisissez votre mot de passe avant d’accéder aux dossiers.");
+      return request.account;
+    }
+
+    app.get("/api/v1/sync/governance", withSession(db), (request, response, next) => {
+      try {
+        const state = governanceHttps.read(governanceAccount(request));
+        response.json(request.query.revision === String(state.revision) ? {revision:state.revision} : state);
+      } catch (error) { next(error); }
+    });
+
+    app.post("/api/v1/sync/governance", withSession(db), express.json({limit:"32kb"}), (request, response, next) => {
+      try {
+        response.json(governanceHttps.apply(governanceAccount(request), request.body));
       } catch (error) { next(error); }
     });
   }

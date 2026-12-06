@@ -148,10 +148,11 @@ function resetSharedGovernance() {
 
 function openSharedGovernance() {
   const previous = sharedGovernance.connection;
-  const shared = { available:true, selected:true, connected:false };
+  const shared = { available:true, selected:true, connected:false, transport:sharedGovernance.transport };
   sharedGovernance = shared;
   previous?.close();
   shared.connection = connectGovernance({
+    transport:shared.transport,
     onState(snapshot, acknowledged) {
       if (sharedGovernance !== shared) return;
       shared.connected = true;
@@ -198,6 +199,7 @@ async function enterAssociation(data) {
   currentView = data.account.needsPassword ? "profile" : "dashboard";
   await applyOrganizationProfile(data.organization);
   sharedGovernance.available = data.organization.sharedGovernance === true && !data.account.needsPassword;
+  sharedGovernance.transport = data.organization.sharedGovernanceTransport;
   void refreshAssociationMemberCount();
   refreshRememberedAssociations();
   if (isAdministrator()) void refreshAssociationAccounts();

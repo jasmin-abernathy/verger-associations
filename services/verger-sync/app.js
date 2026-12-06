@@ -24,11 +24,14 @@ if (!path.isAbsolute(databaseFile) || !registrationDomains.length || !nativeOrig
 process.umask(0o077);
 const db = openAuthorityDatabase(databaseFile);
 const transportTestEnabled = process.env.VERGER_SYNC_TRANSPORT_TEST === "true";
-const governance = transportTestEnabled
+const governanceHttpsTest = process.env.VERGER_GOVERNANCE_HTTPS_TEST === "true";
+if (transportTestEnabled && governanceHttpsTest) throw new Error("Choisissez un transport de recette à la fois.");
+const governance = transportTestEnabled || governanceHttpsTest
   ? (await import("./sync-governance.js")).createGovernanceStore(db)
   : undefined;
 const app = createAuthorityPilotApp({ db, registrationDomains, allowedOrigins, nativeOrigins,
   issueTransportTicket: transportTestEnabled ? token => issueSyncTicket(db, token) : undefined,
+  governanceHttps: governanceHttpsTest ? governance : undefined,
   deliverMail: resetSender ? delivery => sendVergerEmail(resetSender, delivery) : undefined,
   deliverPasswordReset: resetSender ? delivery => sendResetEmail(resetSender, delivery) : undefined,
 });

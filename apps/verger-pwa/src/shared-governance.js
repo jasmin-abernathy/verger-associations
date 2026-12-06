@@ -1,5 +1,5 @@
 import { getApiBaseUrl } from "./platform.js";
-import { getGovernanceTicket } from "./consultations-api.js";
+import { getGovernanceTicket, getSharedGovernance, updateSharedGovernance } from "./consultations-api.js";
 
 export const sharedGovernanceViews = ["meetings", "decisions", "actions"];
 export const governanceForms = Object.freeze({
@@ -24,7 +24,53 @@ export function governanceSocketUrl(apiBase, pageUrl) {
   return url.href;
 }
 
-export function connectGovernance({ onState, onDisconnect }) {
+function connectGovernanceHttps({ onState, onDisconnect }) {
+  let closed = false;
+  let sending = false;
+  let timer;
+  let revision;
+
+  function applySnapshot(snapshot, acknowledged) {
+    if (closed || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < (revision ?? 0)) return;
+    if (snapshot.revision === revision && !acknowledged) return;
+    if (!snapshot.meetings || !snapshot.actions) throw new Error("Dossier partagé indisponible.");
+    revision = snapshot.revision;
+    onState(snapshot, acknowledged);
+  }
+
+  async function poll() {
+    try {
+      if (!document.hidden) applySnapshot(await getSharedGovernance(revision), false);
+      if (!closed) timer = setTimeout(poll, 5000);
+    } catch (error) {
+      if (!closed) {
+        closed = true;
+        onDisconnect(error.message);
+      }
+    }
+  }
+
+  void poll();
+  return {
+    async send(command, input, expectedRevision) {
+      if (closed || revision === undefined) throw new Error("Espace partagé hors ligne.");
+      if (sending) throw new Error("Une opération est déjà en cours.");
+      sending = true;
+      try {
+        applySnapshot(await updateSharedGovernance(command, input, expectedRevision), true);
+      } finally {
+        sending = false;
+      }
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
+export function connectGovernance({ transport, onState, onDisconnect }) {
+  if (transport === "https") return connectGovernanceHttps({ onState, onDisconnect });
   let socket;
   let closed = false;
   let pending;

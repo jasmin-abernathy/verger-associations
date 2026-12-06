@@ -11,6 +11,46 @@ import { attachSyncTransport, SYNC_PROTOCOL } from "./sync-transport.js";
 
 const origin = "https://appassets.androidplatform.net";
 
+test("HTTPS : les mêmes droits s’appliquent aux dossiers partagés", async t => {
+  const db = openAuthorityDatabase(":memory:");
+  const organizationId = createOrganization(db, {name:"Association de recette"});
+  const otherId = createOrganization(db, {name:"Autre association"});
+  function session(role, id = organizationId) {
+    const account = createAccount(db, {organizationId:id, role, email:role+"@example.test", password:"mot-de-passe-de-test"});
+    return createSession(db, account).token;
+  }
+  const admin = session("administrator");
+  const member = session("member");
+  const outsider = session("administrator", otherId);
+  const app = createAuthorityPilotApp({db, registrationDomains:["association-test.fr"], nativeOrigins:[origin],
+    governanceHttps:createGovernanceStore(db)});
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close(() => db.close());
+  });
+  const api = "http://127.0.0.1:"+server.address().port+"/api/v1";
+  const get = (path, token) => fetch(api+path, {headers:token ? {Authorization:"Bearer "+token} : {}});
+  const command = (token, source = origin) => fetch(api+"/sync/governance", {
+    method:"POST", headers:{Authorization:"Bearer "+token, Origin:source, "Content-Type":"application/json"},
+    body:JSON.stringify({command:"meeting.create", revision:0, input:{title:"Réunion privée"}}),
+  });
+  const sessionReply = await (await get("/session", member)).json();
+  assert.equal(sessionReply.organization.sharedGovernanceTransport, "https");
+  assert.equal((await get("/sync/governance")).status, 401);
+  assert.equal((await command(admin, "https://example.net")).status, 403);
+  assert.equal((await command(member)).status, 403);
+  assert.equal((await command(admin)).status, 200);
+  assert.equal((await command(admin)).status, 409);
+  const state = await (await get("/sync/governance", member)).json();
+  assert.equal(Object.values(state.meetings)[0].title, "Réunion privée");
+  assert.deepEqual(await (await get("/sync/governance?revision=1", member)).json(), {revision:1});
+  assert.deepEqual(await (await get("/sync/governance", outsider)).json(), {revision:0, meetings:{}, actions:{}});
+  revokeSession(db, member);
+  assert.equal((await get("/sync/governance", member)).status, 401);
+});
+
 test("the test socket authenticates a session and disconnects it on revocation", async t => {
   const db = openAuthorityDatabase(":memory:");
   const organizationId = createOrganization(db, {name:"Association de recette"});

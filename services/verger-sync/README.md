@@ -189,6 +189,14 @@ bureau et l’administration gèrent les dossiers. Les membres contribuent aux
 propositions ouvertes. Les lecteurs consultent. Les documents locaux existants
 restent sur leurs appareils.
 
+Si l’hébergement ne transmet pas les ouvertures WebSocket, activer
+`VERGER_GOVERNANCE_HTTPS_TEST=true` pour la recette. Ce mode utilise le même
+espace serveur et les mêmes règles à travers `/api/v1/sync/governance`. Il ne
+délivre aucun ticket et le client vérifie les changements toutes les cinq secondes
+quand il est visible. Choisir un seul transport par instance. Avant l’ouverture
+à un groupe pilote, vérifier deux comptes sur le chemin HTTPS public, puis
+tester la connexion Android et l’accès à leur groupe de discussion existant.
+
 Le pilote de production garde la configuration par défaut. Les paramètres du
 serveur Automerge historique sont réservés à une instance indépendante à jeton
 partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
