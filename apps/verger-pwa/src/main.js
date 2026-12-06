@@ -918,6 +918,10 @@ async function saveAssociationTheme(form, color) {
     const picker = form.elements.themeColor;
     picker.defaultValue = currentAssociationColor();
     renderAssociationPalette();
+    if (currentDoc()?.organization?.themeColor !== picker.defaultValue) {
+      try { changeDoc(doc => { doc.organization.themeColor = picker.defaultValue; }); }
+      catch { /* The server has already saved the color. */ }
+    }
     showToast("Couleur enregistrée pour toute l’association");
   } catch (error) {
     if (authorityState.account === account) showToast(authorityMessage(error), true);
@@ -1034,7 +1038,11 @@ async function refreshActivityConsultations() {
   try {
     const { polls } = await listPolls();
     if (activityRequest !== pending || !isCurrentAssociation(account, account.organizationId)) return;
-    observeActivity("consultations", polls || []);
+    const updated = polls || [];
+    const changed = JSON.stringify(updated) !== JSON.stringify(authorityState.polls);
+    authorityState.polls = updated;
+    if (changed && currentView === "consultations" && !pollRoute && !document.activeElement?.closest("form")) render();
+    observeActivity("consultations", updated);
   } catch { /* Retry only while the app can reach the association. */ }
   finally { if (activityRequest === pending) activityRequest = null; }
 }
@@ -1644,6 +1652,15 @@ document.addEventListener("click", (event) => {
   }
   if (action === "android-notification-settings" && activityAlerts()) {
     window.VergerNative?.openNotificationSettings?.(button.dataset.category === "messages" ? "messages" : "activity");
+    return;
+  }
+  if (action === "use-local-color" && isAdministrator()) {
+    const color = normalizeAssociationColor(button.dataset.color);
+    const picker = button.form?.elements.themeColor;
+    if (color && picker) {
+      picker.value = color;
+      picker.focus();
+    }
     return;
   }
   if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }

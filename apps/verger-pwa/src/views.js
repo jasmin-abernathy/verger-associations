@@ -354,6 +354,7 @@ function settings(state, context) {
           <label>Couleur principale <input name="themeColor" type="color" value="${e(selectedColor)}" aria-describedby="association-theme-help"></label>
           <p id="association-theme-help" class="muted">Cette couleur s’applique à tous les comptes de l’association. Chaque personne garde le choix du mode d’accessibilité.</p>
           ${!context.themeColor && legacyColor && legacyColor !== DEFAULT_ASSOCIATION_COLOR ? '<p class="muted">La couleur de cet appareil est présélectionnée. Enregistrez-la pour l’appliquer à toute l’association.</p>' : ""}
+          ${context.themeColor && legacyColor && legacyColor !== DEFAULT_ASSOCIATION_COLOR && legacyColor !== context.themeColor ? `<button class="secondary" type="button" data-action="use-local-color" data-color="${e(legacyColor)}">Reprendre l’ancienne couleur de cet appareil</button>` : ""}
           <button type="submit">Appliquer à toute l’association</button>
         </form>
       </article>
