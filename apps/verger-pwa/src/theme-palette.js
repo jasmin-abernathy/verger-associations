@@ -1,5 +1,10 @@
 /** Subtle organization palette derived from a single user-selected hue. */
 export const DEFAULT_ASSOCIATION_COLOR = "#315f3a";
+
+export function normalizeAssociationColor(color) {
+  return typeof color === "string" && /^#[a-f0-9]{6}$/i.test(color) ? color.toLowerCase() : null;
+}
+
 function rgb(color) {
   if (!/^#[a-f\d]{6}$/i.test(String(color))) throw new Error("Invalid hex color");
   return [1,3,5].map(i=>parseInt(color.slice(i,i+2),16));
@@ -30,7 +35,7 @@ function readable(color,background,threshold,toward) {
   return blend(color,toward,high);
 }
 export function associationPalette(chosen=DEFAULT_ASSOCIATION_COLOR,dark=false) {
-  const color=/^#[a-f\d]{6}$/i.test(String(chosen))?chosen.toLowerCase():DEFAULT_ASSOCIATION_COLOR;
+  const color = normalizeAssociationColor(chosen) ?? DEFAULT_ASSOCIATION_COLOR;
   const background=dark?blend("#131b1d",color,.055):blend(color,"#ffffff",.954);
   const surface=dark?blend("#222b2d",color,.09):blend(color,"#ffffff",.982);
   const surface2=dark?blend("#303c3e",color,.13):blend(color,"#ffffff",.895);

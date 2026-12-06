@@ -24,7 +24,8 @@
     </div>
     <div class="topbar-actions">
       <button id="back-button" class="secondary" type="button" hidden>Retour</button>
-      <button id="access-alert" class="secondary" type="button" data-action="open-view" data-view="admin" hidden></button>
+      <button id="access-alert" class="secondary" type="button" data-action="open-view" data-view="admin" data-focus="admin-access-requests" hidden></button>
+      <button id="activity-alert" class="secondary" type="button" data-action="open-view" data-view="profile" data-focus="profile-notifications" hidden></button>
       <span id="connection-state" class="status-pill" role="status" aria-live="polite">Local</span>
       <button id="install-app" class="secondary" type="button" hidden>Installer</button>
       <button id="accessible-mode" class="secondary" type="button" aria-pressed="false">Version accessible</button>
@@ -54,6 +55,7 @@
     <main id="content" tabindex="-1">
       <section data-panel="dashboard" class="view-panel"></section>
       <section data-panel="members" class="view-panel" hidden></section>
+      <section data-panel="directory" class="view-panel" hidden></section>
       <section data-panel="welcome" class="view-panel" hidden></section>
       <section data-panel="meetings" class="view-panel" hidden></section>
       <section data-panel="decisions" class="view-panel" hidden></section>
