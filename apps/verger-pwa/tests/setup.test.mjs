@@ -351,3 +351,48 @@ test("Shared dossiers preserve the local view and expose forms according to role
   assert.equal(governanceSocketUrl("https://example.fr/verger-api/api/v1", "https://example.fr"),"wss://example.fr/verger-api/sync");
   assert.throws(() => governanceSocketUrl("http://example.fr/api/v1", "https://example.fr"));
 });
+
+
+test("Returning from native messaging goes directly home without resetting the authenticated workspace", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const main = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
+  const hook = main.match(/window\.VergerReturnHome = \(\) => \{[\s\S]*?\n\};/)[0];
+  const account = {id:"member", organizationId:"org", active:true, needsPassword:false};
+  const calls = [];
+  const ctx = {
+    embeddedSimplex:true,
+    authorityState:{account,publicMode:false},
+    currentView:"settings",
+    isCurrentAssociation:(a, id)=>a === account && id === "org",
+    render:()=>calls.push("render"),
+    checkAssociationAccounts:()=>calls.push("refresh"),
+    document:{getElementById:()=>({focus:()=>calls.push("focus")})},
+    window:{scrollTo:(x,y)=>calls.push("scroll:"+x+","+y)},
+  };
+  runInNewContext(hook, ctx);
+  assert.equal(ctx.window.VergerReturnHome(), true);
+  assert.equal(ctx.currentView,"dashboard");
+  assert.deepEqual(calls,["render","refresh","focus","scroll:0,0"]);
+  assert.equal(ctx.authorityState.account,account);
+  ctx.currentView="settings";
+  calls.length=0;
+  ctx.authorityState.account=null;
+  assert.equal(ctx.window.VergerReturnHome(), false);
+  assert.equal(ctx.currentView,"settings");
+  assert.deepEqual(calls,[]);
+  ctx.authorityState.account=account;
+  account.needsPassword=true;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  account.needsPassword=false;
+  ctx.authorityState.publicMode=true;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  ctx.authorityState.publicMode=false;
+  ctx.embeddedSimplex=false;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  ctx.embeddedSimplex=true;
+  ctx.isCurrentAssociation=()=>false;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  assert.equal(ctx.currentView,"settings");
+  assert.deepEqual(calls,[]);
+});

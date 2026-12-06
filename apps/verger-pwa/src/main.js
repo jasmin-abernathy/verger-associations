@@ -257,6 +257,20 @@ function navigateBack() {
 }
 
 window.VergerBack = navigateBack;
+
+// Called by the trusted Android activity when returning from embedded SimpleX.
+// Reuse the current authenticated workspace and never reload or reset its data.
+window.VergerReturnHome = () => {
+  const account = authorityState.account;
+  if (!embeddedSimplex || authorityState.publicMode || !account?.active ||
+      account.needsPassword || !isCurrentAssociation(account, account.organizationId)) return false;
+  currentView = "dashboard";
+  render();
+  checkAssociationAccounts();
+  document.getElementById("content")?.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+  return true;
+};
 backButton.addEventListener("click", navigateBack);
 window.addEventListener("popstate", (event) => {
   backPending = false;
