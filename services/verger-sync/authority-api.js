@@ -94,7 +94,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   async function deliverInvitation(invitation, email) {
     return sendMail({ email, subject: "Votre code d'invitation", text:
-      "Dans Verger Associations, ouvrez « J’ai reçu un code d’invitation », collez ce code et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
+      "Dans Verger Associations, sélectionnez « J’ai reçu un code d’invitation » ou « J’ai un code d’invitation ». Sur certains écrans, ce bouton s’intitule « J’ai reçu un code de connexion ». Collez le code ci-dessous et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
       invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois. Pour les connexions suivantes, utilisez votre adresse e-mail et votre mot de passe. Si votre code a déjà été utilisé, choisissez Mot de passe oublié." });
   }
 

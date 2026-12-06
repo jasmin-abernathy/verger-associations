@@ -19,7 +19,8 @@ test("access paths: verified domain, pending request, admin-only invitation and 
   function assertInvitationEmail(mail) {
     assert.equal(mail.subject, "Votre code d'invitation");
     assert.ok(mail.text.includes("« J’ai reçu un code d’invitation »"));
-    assert.ok(!mail.text.includes("J’ai reçu un code de connexion"));
+    assert.ok(mail.text.includes("« J’ai un code d’invitation »"));
+    assert.ok(mail.text.includes("« J’ai reçu un code de connexion »"));
   }
   const joinCode = db.prepare("SELECT join_code FROM organizations WHERE id = 'orga'").get().join_code;
   const app=express();
