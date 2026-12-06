@@ -149,7 +149,7 @@ test("Member directory is opt-in, read-only and isolated from private account da
   db.prepare("UPDATE organizations SET modules_json=? WHERE id=?").run(JSON.stringify(["chat", "meetings"]), organizationId);
   const inactive = createAccount(db, {organizationId, email:"inactive@example.test", role:"member", password:"mot-de-passe-initial"});
   db.prepare("UPDATE accounts SET active=0,display_name='Inactive' WHERE id=?").run(inactive.id);
-  const app = createAuthorityPilotApp({db, registrationDomains:["example.test"]});
+  const app = createAuthorityPilotApp({db, registrationDomains:["association-test.fr"]});
   const server = app.listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
   const origin = "http://127.0.0.1:" + server.address().port;
