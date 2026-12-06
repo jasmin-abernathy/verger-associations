@@ -10,6 +10,8 @@ export function createAuthorityPilotApp({
   nativeOrigins = [],
   deliverPasswordReset,
   deliverMail,
+  issueTransportTicket,
+  governanceHttps,
 } = {}) {
   if (!db) throw new Error("Pilot database required");
   const allowedDomains = new Set((registrationDomains || []).map(domain => normalizeDomain(domain)));
@@ -40,9 +42,12 @@ export function createAuthorityPilotApp({
     }
     next();
   });
-  mountAuthorityApi(app, { db, cookieSecure: true, allowedOrigins, nativeOrigins, deliverPasswordReset, deliverMail });
+  mountAuthorityApi(app, { db, cookieSecure: true, allowedOrigins, nativeOrigins, deliverPasswordReset, deliverMail, issueTransportTicket, governanceHttps });
   app.get("/health", (_request, response) => {
-    response.json({ ok: true, service: "verger-authority-pilot", syncProvisioned: false });
+    response.json({ ok: true, service: "verger-authority-pilot", syncProvisioned: false,
+      ...(governanceHttps ? { sharedGovernanceTransport: "https" } :
+        issueTransportTicket ? { sharedGovernanceTransport: "websocket" } : {}),
+    });
   });
   app.get("/", (_request, response) => {
     response.type("text/plain").send("Verger Associations — API de test");

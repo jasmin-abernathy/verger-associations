@@ -1,3 +1,4 @@
+import { governanceSocketUrl } from "../src/shared-governance.js";
 import { createActivityAlerts } from "../src/activity-alerts.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -310,4 +311,88 @@ test("Member directory appears only when enabled and is read-only for every acti
     assert.doesNotMatch(renderView("more",state,{authority:denied}), /data-view="directory"/);
     assert.doesNotMatch(renderView("directory",state,{authority:denied}), /A &lt;B&gt;/);
   }
+});
+
+
+test("Header prioritizes the association name over the application name", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const css = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(html, /<strong id="org-name-header">[^<]*<\/strong>\s*<span class="brand-app-name">Verger Associations<\/span>/);
+  assert.equal((html.match(/id="org-name-header"/g) || []).length, 1);
+  assert.match(css, /\.brand \.brand-app-name\s*\{[^}]*font-weight:\s*400/);
+});
+
+test("Shared dossiers preserve the local view and expose forms according to role", () => {
+  const local = createInitialState("Association");
+  const shared = createInitialState("Association");
+  shared.meetings.meeting = {
+    id:"meeting", title:"Réunion partagée", agenda:{ point:{id:"point", text:"Ordre du jour"} },
+    proposals:{ proposal:{id:"proposal", title:"Proposition", status:"draft", contributions:{}} },
+  };
+  shared.actions.action = {id:"action", text:"Action partagée"};
+  const snapshot = {meetings:shared.meetings, actions:shared.actions};
+  const context = (role, selected = true) => ({
+    sharedGovernance:{available:true, selected, connected:true, snapshot},
+    authority:{account:{role}},
+  });
+  const member = renderView("meetings", local, context("member"));
+  const reader = renderView("meetings", local, context("reader"));
+  const bureau = renderView("meetings", local, context("facilitator"));
+  assert.match(member, /Réunion partagée/);
+  assert.match(member, /data-form="contribution"/);
+  assert.doesNotMatch(member, /name="author"|data-form="decision"|data-form="meeting"/);
+  assert.doesNotMatch(reader, /data-form="contribution"/);
+  assert.match(bureau, /data-form="decision"/);
+  assert.doesNotMatch(renderView("actions", local, context("member")), /data-form="action/);
+  const localView = renderView("meetings", local, context("member", false));
+  assert.doesNotMatch(localView, /Réunion partagée/);
+  assert.match(localView, /data-form="meeting"/);
+  assert.equal(governanceSocketUrl("https://example.fr/verger-api/api/v1", "https://example.fr"),"wss://example.fr/verger-api/sync");
+  assert.throws(() => governanceSocketUrl("http://example.fr/api/v1", "https://example.fr"));
+});
+
+
+test("Returning from native messaging goes directly home without resetting the authenticated workspace", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const main = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
+  const hook = main.match(/window\.VergerReturnHome = \(\) => \{[\s\S]*?\n\};/)[0];
+  const account = {id:"member", organizationId:"org", active:true, needsPassword:false};
+  const calls = [];
+  const ctx = {
+    embeddedSimplex:true,
+    authorityState:{account,publicMode:false},
+    currentView:"settings",
+    isCurrentAssociation:(a, id)=>a === account && id === "org",
+    render:()=>calls.push("render"),
+    checkAssociationAccounts:()=>calls.push("refresh"),
+    document:{getElementById:()=>({focus:()=>calls.push("focus")})},
+    window:{scrollTo:(x,y)=>calls.push("scroll:"+x+","+y)},
+  };
+  runInNewContext(hook, ctx);
+  assert.equal(ctx.window.VergerReturnHome(), true);
+  assert.equal(ctx.currentView,"dashboard");
+  assert.deepEqual(calls,["render","refresh","focus","scroll:0,0"]);
+  assert.equal(ctx.authorityState.account,account);
+  ctx.currentView="settings";
+  calls.length=0;
+  ctx.authorityState.account=null;
+  assert.equal(ctx.window.VergerReturnHome(), false);
+  assert.equal(ctx.currentView,"settings");
+  assert.deepEqual(calls,[]);
+  ctx.authorityState.account=account;
+  account.needsPassword=true;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  account.needsPassword=false;
+  ctx.authorityState.publicMode=true;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  ctx.authorityState.publicMode=false;
+  ctx.embeddedSimplex=false;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  ctx.embeddedSimplex=true;
+  ctx.isCurrentAssociation=()=>false;
+  assert.equal(ctx.window.VergerReturnHome(),false);
+  assert.equal(ctx.currentView,"settings");
+  assert.deepEqual(calls,[]);
 });

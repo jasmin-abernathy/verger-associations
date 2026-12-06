@@ -171,6 +171,49 @@ Le serveur refuse de démarrer sans base SQLite privée et sans liste explicite 
 
 Pour l'APK Verger avec SimpleX intégré, le serveur peut être saisi à l'étape « Responsable » (`https://app.lepotager.org/verger-api`, sans `/api/v1` : l'application ajoute le suffixe). Les origines natives différentes de l'APK Capacitor classique ne doivent pas être confondues. La synchronisation multi-appareil n'est **pas activée** par ce pilote. Ne pas présenter cette API comme un service multi-associations prêt pour la production.
 
+### Recette du transport multi-appareil
+
+Sur une instance de recette isolée, `VERGER_SYNC_TRANSPORT_TEST=true` active la
+délivrance de tickets via `POST /api/v1/sync/ticket` et la négociation WebSocket
+sur `<préfixe>/sync`. La requête HTTP utilise la session Verger. L’ouverture
+WebSocket présente deux sous-protocoles, `verger-sync-v1` puis le ticket éphémère,
+depuis une origine autorisée. La réponse négocie seulement `verger-sync-v1` et
+confirme l’ouverture avec une trame `ready`. Après révocation de la session,
+le serveur ferme la connexion.
+
+Le transport de recette conserve un espace indépendant pour les réunions, les
+décisions et les actions. Une trame `read` demande l’état actuel. Les écritures
+indiquent une commande, sa révision et les champs à traiter. Le serveur applique
+l’opération et diffuse l’état aux sessions valides de la même association. Le
+bureau et l’administration gèrent les dossiers. Les membres contribuent aux
+propositions ouvertes. Les lecteurs consultent. Les documents locaux existants
+restent sur leurs appareils.
+
+Si l’hébergement ne transmet pas les ouvertures WebSocket, activer
+`VERGER_GOVERNANCE_HTTPS_TEST=true` pour la recette. Ce mode utilise le même
+espace serveur et les mêmes règles à travers `/api/v1/sync/governance`. Il ne
+délivre aucun ticket et le client vérifie les changements toutes les cinq secondes
+quand il est visible. Choisir un seul transport par instance. Avant l’ouverture
+à un groupe pilote, vérifier deux comptes sur le chemin HTTPS public, puis
+tester la connexion Android et l’accès à leur groupe de discussion existant.
+
+Le mode HTTPS peut être activé explicitement sur le pilote autorisé après
+recette isolée, sauvegarde SQLite en ligne et vérification des droits. Le champ
+`sharedGovernanceTransport: "https"` dans `/health` indique son activation ;
+`syncProvisioned: false` concerne toujours l'ancien service Automerge.
+Ne pas renseigner de jeton Sync partagé pour ce mode. Si Passenger ne
+transmet pas les variables Apache, créer hors webroot, à côté de la base,
+le fichier privé `<chemin-base>.governance-https.enabled` (propriétaire du
+processus, mode 0600, contenu exact `enabled` suivi d’un saut de ligne).
+Ce marqueur concerne uniquement cette base. La variable explicite
+`VERGER_GOVERNANCE_HTTPS_TEST=false` prévaut et désactive le mode.
+Pour revenir en arrière, retirer le marqueur et/ou la variable d’activation,
+puis redémarrer le service sans supprimer la table `shared_governance`
+ni restaurer une base ancienne.
+Les paramètres du serveur Automerge historique restent réservés à une instance
+indépendante à jeton partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
+contient le modèle métier dans `apps/verger-pwa/src/domain.js`.
+
 ### Contrôles d'hébergement pour le pilote
 
 Le répertoire de la base et ses fichiers sont privés (permissions répertoire `0700`, base SQLite et journaux `0600` ; umask du processus Node `0077`). Sur o2switch/LiteSpeed, installer dans le `.htaccess` de la **seule URI Passenger `/verger-api`** une redirection permanente `308` vers `https://app.lepotager.org`, sans changer le `.htaccess` parent ni les directives Passenger. Tester un GET non mis en cache et un POST en HTTP : tous deux doivent répondre `308`. Le GET `/verger-api/health` en HTTPS doit répondre `200`. Attention au cache LiteSpeed : un ancien GET `/health` peut être renvoyé avant expiration, raison pour laquelle le test utilise une URL avec paramètre unique.

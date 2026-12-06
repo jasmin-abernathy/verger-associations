@@ -43,6 +43,17 @@ export function migrateAuthorityDatabase(db) {
       created_at TEXT NOT NULL
     ) STRICT;
 
+    -- Short-lived, one-use transport tickets. They are never long-lived session tokens.
+    CREATE TABLE IF NOT EXISTS sync_tickets (
+      ticket_hash TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS idx_sync_tickets_session ON sync_tickets(session_id);
+    CREATE INDEX IF NOT EXISTS idx_sync_tickets_expiry ON sync_tickets(expires_at);
+
     CREATE TABLE IF NOT EXISTS password_resets (
       account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
       token_hash TEXT NOT NULL UNIQUE,

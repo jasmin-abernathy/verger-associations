@@ -2,6 +2,10 @@ import path from "node:path";
 import express from "express";
 import { openAuthorityDatabase } from "./authority-db.js";
 import { createAuthorityPilotApp } from "./authority-pilot.js";
+import { issueSyncTicket } from "./sync-session.js";
+import { attachSyncTransport } from "./sync-transport.js";
+import { governanceHttpsEnabled } from "./pilot-governance-config.js";
+import { createGovernanceStore } from "./sync-governance.js";
 
 import { sendResetEmail, sendVergerEmail } from "./password-reset.js";
 
@@ -21,7 +25,15 @@ if (!path.isAbsolute(databaseFile) || !registrationDomains.length || !nativeOrig
 // Keep SQLite, WAL and SHM files private even when Passenger creates them later.
 process.umask(0o077);
 const db = openAuthorityDatabase(databaseFile);
+const transportTestEnabled = process.env.VERGER_SYNC_TRANSPORT_TEST === "true";
+const governanceHttpsTest = governanceHttpsEnabled(databaseFile);
+if (transportTestEnabled && governanceHttpsTest) throw new Error("Choisissez un transport de recette à la fois.");
+const governance = transportTestEnabled || governanceHttpsTest
+  ? createGovernanceStore(db)
+  : undefined;
 const app = createAuthorityPilotApp({ db, registrationDomains, allowedOrigins, nativeOrigins,
+  issueTransportTicket: transportTestEnabled ? token => issueSyncTicket(db, token) : undefined,
+  governanceHttps: governanceHttpsTest ? governance : undefined,
   deliverMail: resetSender ? delivery => sendVergerEmail(resetSender, delivery) : undefined,
   deliverPasswordReset: resetSender ? delivery => sendResetEmail(resetSender, delivery) : undefined,
 });
@@ -35,7 +47,12 @@ const server = publicApp.listen(port, "0.0.0.0", () => {
   console.log("Verger pilot API ready");
 });
 
+const stopSyncTransport = transportTestEnabled ? attachSyncTransport(server, {
+  db, path: publicPath + "/sync", origins: [...allowedOrigins, ...nativeOrigins], governance,
+}) : null;
+
 function shutdown() {
+  stopSyncTransport?.();
   server.close(() => {
     db.close();
     process.exit(0);

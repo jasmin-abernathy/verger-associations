@@ -1,3 +1,4 @@
+import { connectGovernance, governanceForms, sharedGovernanceViews } from "./shared-governance.js";
 import { createActivityAlerts } from "./activity-alerts.js";
 import { readSimplexLink, saveSimplexLink } from "./simplex.js";
 import { DEFAULT_MODULES, MODULES, renderSetupWizard } from "./setup.js";
@@ -104,6 +105,7 @@ const activityButton = document.getElementById("activity-alert");
 const query = new URLSearchParams(location.search);
 const publicPollId = query.get("publicPoll") || "";
 let currentView = publicPollId ? "consultations" : "dashboard";
+let sharedGovernance = { available:false, selected:false };
 let moreTab = "";
 let unreadContext = {token:"",organizationId:""};
 let messagingUnreadCount = 0;
@@ -138,8 +140,53 @@ function resetAuthorityView() {
   pollRoute = "";
   moreTab = "";
 }
+function resetSharedGovernance() {
+  const previous = sharedGovernance.connection;
+  sharedGovernance = { available:false, selected:false };
+  previous?.close();
+}
+
+function openSharedGovernance() {
+  const previous = sharedGovernance.connection;
+  const shared = { available:true, selected:true, connected:false, transport:sharedGovernance.transport };
+  sharedGovernance = shared;
+  previous?.close();
+  shared.connection = connectGovernance({
+    transport:shared.transport,
+    onState(snapshot, acknowledged) {
+      if (sharedGovernance !== shared) return;
+      shared.connected = true;
+      shared.snapshot = snapshot;
+      if (!sharedGovernanceViews.includes(currentView)) return;
+      if (acknowledged || !document.activeElement?.closest("form")) render();
+    },
+    onDisconnect(error) {
+      if (sharedGovernance !== shared) return;
+      shared.connected = false;
+      shared.error = error;
+      if (sharedGovernanceViews.includes(currentView)) render();
+    },
+  });
+  render();
+}
+
+function inSharedGovernance() {
+  return sharedGovernance.selected && sharedGovernanceViews.includes(currentView);
+}
+
+async function changeSharedGovernance(command, input) {
+  const shared = sharedGovernance;
+  try {
+    await shared.connection.send(command, input, shared.renderedRevision);
+    if (sharedGovernance === shared) showToast("Dossier partagé mis à jour");
+  } catch (error) {
+    if (sharedGovernance === shared) showToast(error.message, true);
+  }
+}
+
 async function enterAssociation(data) {
   if (!data.account || !data.organization || data.account.organizationId !== data.organization.id) throw new Error("Compte et association incohérents");
+  resetSharedGovernance();
   try { await activateAssociation(data.organization, render); }
   catch (error) { try { await logoutAccount(); } catch {} authorityState.account = null; throw error; }
   resetAuthorityView();
@@ -151,6 +198,8 @@ async function enterAssociation(data) {
   refreshRememberedAssociations();
   currentView = data.account.needsPassword ? "profile" : "dashboard";
   await applyOrganizationProfile(data.organization);
+  sharedGovernance.available = data.organization.sharedGovernance === true && !data.account.needsPassword;
+  sharedGovernance.transport = data.organization.sharedGovernanceTransport;
   void refreshAssociationMemberCount();
   refreshRememberedAssociations();
   if (isAdministrator()) void refreshAssociationAccounts();
@@ -208,6 +257,20 @@ function navigateBack() {
 }
 
 window.VergerBack = navigateBack;
+
+// Called by the trusted Android activity when returning from embedded SimpleX.
+// Reuse the current authenticated workspace and never reload or reset its data.
+window.VergerReturnHome = () => {
+  const account = authorityState.account;
+  if (!embeddedSimplex || authorityState.publicMode || !account?.active ||
+      account.needsPassword || !isCurrentAssociation(account, account.organizationId)) return false;
+  currentView = "dashboard";
+  render();
+  checkAssociationAccounts();
+  document.getElementById("content")?.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+  return true;
+};
 backButton.addEventListener("click", navigateBack);
 window.addEventListener("popstate", (event) => {
   backPending = false;
@@ -350,7 +413,7 @@ async function handleSetupForm(form, type, values) {
       entry.view = "inside";
       authorityState.account = data.account;
       authorityState.themeColor = normalizeAssociationColor(data.organization.themeColor);
-      authorityState.memberDirectoryEnabled = Array.isArray(data.organization.modules) && data.organization.modules.includes("members");
+      authorityState.memberDirectoryEnabled = data.organization.memberDirectoryEnabled === true;
       refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
@@ -388,6 +451,7 @@ function context() {
     rememberSessionAvailable: canRememberNativeSession(),
     authority: authorityState,
     themeColor: authorityState.themeColor,
+    sharedGovernance,
     moreTab,
     activity: activityAlerts()?.state,
     canOpenAndroidNotifications: typeof window.VergerNative?.openNotificationSettings === "function",
@@ -429,10 +493,13 @@ function render() {
   renderAssociationPalette(onboarding);
   headerName.textContent = authorityState.publicMode ? "Résultats publics" : (state.organization?.name || "Mon association");
   if (!onboarding && !viewAllowed(currentView, state)) currentView = "dashboard";
+  if (inSharedGovernance() && sharedGovernance.connected) {
+    sharedGovernance.renderedRevision = sharedGovernance.snapshot.revision;
+  }
   for (const panel of panels) {
     const active = panel.dataset.panel === (entryVisible || onboarding ? "dashboard" : currentView);
     panel.hidden = !active;
-    if (!active && panel.dataset.panel === "directory") panel.replaceChildren();
+    if (!active && (panel.dataset.panel === "directory" || sharedGovernanceViews.includes(panel.dataset.panel))) panel.replaceChildren();
     if (active) panel.innerHTML = entryVisible
       ? renderRoleEntry(entry,{apiUrl:getApiBaseUrl(),error:authorityState.error,loading:authorityState.loading,rememberSessionAvailable:canRememberNativeSession(),restoringSession,canRetrySession:Boolean(!authorityState.account && nativeChatSessionToken())})
       : onboarding ? renderSetupWizard(setup, getApiBaseUrl()) : renderView(currentView, state, context());
@@ -485,6 +552,12 @@ function mutate(action, successMessage) {
 async function handleForm(form) {
   const type = form.dataset.form;
   const values = formValues(form);
+  if (inSharedGovernance() && Object.hasOwn(governanceForms, type)) {
+    await changeSharedGovernance(governanceForms[type], {
+      ...values, ...form.dataset, form:type,
+    });
+    return;
+  }
   if (type === "activity-preferences") {
     const alerts = activityAlerts();
     if (!alerts) return;
@@ -713,7 +786,7 @@ async function handleForm(form) {
           authorityState.organization = result.organization;
         }
         if (!isCurrentAssociation(account, account.organizationId)) return;
-        if (authorityState.memberDirectoryEnabled !== modules.includes("members")) await saveMemberDirectory(account, modules.includes("members"));
+        if ((authorityState.memberDirectoryEnabled === true) !== modules.includes("members")) await saveMemberDirectory(account, modules.includes("members"));
         if (!isCurrentAssociation(account, account.organizationId)) return;
       } catch (error) {
         showToast(error.message, true);
@@ -743,6 +816,12 @@ async function handleForm(form) {
 function toggleAgenda(input) {
   const meetingId = input.dataset.meetingId;
   const itemId = input.dataset.toggleAgenda;
+  if (inSharedGovernance()) {
+    const done = input.checked;
+    input.checked = !done;
+    void changeSharedGovernance("agenda.complete", { meetingId, id:itemId, done });
+    return;
+  }
   mutate((doc) => {
     const item = doc.meetings?.[meetingId]?.agenda?.[itemId];
     if (!item) throw new Error("Point d’ordre du jour introuvable");
@@ -753,6 +832,12 @@ function toggleAgenda(input) {
 
 function toggleAction(input) {
   const id = input.dataset.toggleAction;
+  if (inSharedGovernance()) {
+    const done = input.checked;
+    input.checked = !done;
+    void changeSharedGovernance("action.complete", { id, done });
+    return;
+  }
   mutate((doc) => {
     const action = doc.actions?.[id];
     if (!action) throw new Error("Action introuvable");
@@ -793,6 +878,11 @@ function toggleHelp(button) {
 }
 
 function archiveItem(button) {
+  if (inSharedGovernance() && ["meetings", "actions"].includes(button.dataset.collection)) {
+    const command = button.dataset.collection === "meetings" ? "meeting.archive" : "action.archive";
+    void changeSharedGovernance(command, { id:button.dataset.id, archived:button.dataset.archived === "true" });
+    return;
+  }
   if (button.dataset.collection === "members" && !isAdministrator()) return;
   mutate(
     (doc) => setArchived(doc, button.dataset.collection, button.dataset.id, button.dataset.archived === "true"),
@@ -1356,6 +1446,7 @@ async function closeSelectedPoll(id) {
 }
 
 async function logOutAuthority() {
+  resetSharedGovernance();
   messagingUnreadCount = 0;
   unreadContext = {token:"",organizationId:""};
   if (embeddedSimplex) window.VergerNative?.setUnreadContext?.("", "");
@@ -1478,7 +1569,8 @@ function saveDownloadedText(filename, type, text) {
 }
 function downloadMeetingMarkdown(meetingId) {
   try {
-    const state = currentDoc();
+    const local = currentDoc();
+    const state = inSharedGovernance() ? {...local, ...sharedGovernance.snapshot} : local;
     const meeting = state.meetings?.[meetingId];
     const text = exportMeetingMarkdown(state, meetingId);
     saveDownloadedText(`${slug(meeting?.title || "reunion")}.md`, "text/markdown", text);
@@ -1728,6 +1820,22 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  if (action === "governance-toggle" && sharedGovernance.available) {
+    if (sharedGovernance.selected) {
+      resetSharedGovernance();
+      sharedGovernance.available = true;
+      render();
+    } else openSharedGovernance();
+    return;
+  }
+  if (action === "governance-reconnect" && inSharedGovernance()) {
+    openSharedGovernance();
+    return;
+  }
+  if (action === "governance-refresh" && inSharedGovernance()) {
+    render();
+    return;
+  }
   if (action === "refresh-member-directory") { if (viewAllowed("directory")) void refreshMemberDirectory(); return; }
   if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }
   if (action === "refresh-access-requests") { checkAccessRequests(); return; }
@@ -1785,6 +1893,7 @@ window.addEventListener("appinstalled", () => { installButton.hidden = true; sho
 window.addEventListener("verger-session-invalidated", () => {
   if (!authorityState.account) return;
   resetAuthorityView();
+  resetSharedGovernance();
   authorityState.account = null;
   entry.view = "login";
   authorityState.error = "Session terminée. Reconnectez-vous.";

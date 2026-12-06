@@ -33,6 +33,10 @@ function organizationMemberCount(db, organizationId) {
   return db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE organization_id=? AND active=1 AND deleted_at IS NULL").get(organizationId).n;
 }
 
+// "members" was enabled by default for local administration. A public-to-the-
+// association directory is enabled only by a separate server-side choice.
+const MEMBER_DIRECTORY = "member-directory";
+
 function organizationModules(db, organizationId) {
   try {
     const modules = JSON.parse(db.prepare("SELECT modules_json FROM organizations WHERE id = ?").get(organizationId)?.modules_json);
@@ -45,7 +49,7 @@ function organizationProfile(db, account) {
     theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
   profile.memberCount = organizationMemberCount(db, account.organizationId);
-  profile.memberDirectoryEnabled = organizationModules(db, account.organizationId).includes("members");
+  profile.memberDirectoryEnabled = organizationModules(db, account.organizationId).includes(MEMBER_DIRECTORY);
   return profile;
 }
 
@@ -74,7 +78,14 @@ function validMessagingLink(value) {
 
 const COOKIE = "verger_session";
 
-export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail }) {
+export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail, issueTransportTicket, governanceHttps }) {
+  function organizationFor(account) {
+    const profile = organizationProfile(db, account);
+    if (issueTransportTicket || governanceHttps) profile.sharedGovernance = true;
+    if (governanceHttps) profile.sharedGovernanceTransport = "https";
+    return profile;
+  }
+
   async function sendMail(delivery) {
     if (!deliverMail) return false;
     try { await deliverMail(delivery); return true; }
@@ -82,8 +93,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   }
 
   async function deliverInvitation(invitation, email) {
-    return sendMail({ email, subject: "Votre code de connexion", text:
-      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », collez ce code et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
+    return sendMail({ email, subject: "Votre code d'invitation", text:
+      "Dans Verger Associations, sélectionnez « J’ai reçu un code d’invitation » ou « J’ai un code d’invitation ». Sur certains écrans, ce bouton s’intitule « J’ai reçu un code de connexion ». Collez le code ci-dessous et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
       invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois. Pour les connexions suivantes, utilisez votre adresse e-mail et votre mot de passe. Si votre code a déjà été utilisé, choisissez Mot de passe oublié." });
   }
 
@@ -139,7 +150,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       db.prepare("UPDATE organizations SET logo_data_url = ? WHERE id = ? AND (? = 0 OR logo_data_url IS NULL)")
         .run(logoDataUrl, request.account.organizationId, onlyIfMissing === true ? 1 : 0);
-      response.json({ organization: organizationProfile(db, request.account) });
+      response.json({ organization: organizationFor(request.account) });
     } catch (error) { next(error); }
   });
 
@@ -223,7 +234,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const account = authenticateAccount(db, request.body || {});
       const session = createSession(db, account);
       setSessionCookie(response, session.token, session.expiresAt, cookieSecure);
-      response.json({ account, organization: organizationProfile(db, account) });
+      response.json({ account, organization: organizationFor(account) });
     } catch (error) { next(error); }
   });
 
@@ -231,7 +242,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     try {
       const account = authenticateAccount(db, request.body || {});
       const session = createSession(db, account);
-      response.json({ account, organization: organizationProfile(db, account), sessionToken: session.token, expiresAt: session.expiresAt });
+      response.json({ account, organization: organizationFor(account), sessionToken: session.token, expiresAt: session.expiresAt });
     } catch (error) { next(error); }
   });
 
@@ -268,7 +279,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       db.prepare("UPDATE organizations SET name = ?, description = ? WHERE id = ?")
         .run(name.trim(), description.trim(), request.account.organizationId);
-      response.json({ organization: organizationProfile(db, request.account) });
+      response.json({ organization: organizationFor(request.account) });
     } catch (error) { next(error); }
   });
 
@@ -280,8 +291,36 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     } catch (error) { next(error); }
   });
 
+  if (issueTransportTicket) {
+    app.post("/api/v1/sync/ticket", withSession(db), (request, response, next) => {
+      try {
+        response.json(issueTransportTicket(request.sessionToken));
+      } catch (error) { next(error); }
+    });
+  }
+
+  if (governanceHttps) {
+    function governanceAccount(request) {
+      if (request.account.needsPassword) throw new AuthorityError(403, "forbidden", "Choisissez votre mot de passe avant d’accéder aux dossiers.");
+      return request.account;
+    }
+
+    app.get("/api/v1/sync/governance", withSession(db), (request, response, next) => {
+      try {
+        const state = governanceHttps.read(governanceAccount(request));
+        response.json(request.query.revision === String(state.revision) ? {revision:state.revision} : state);
+      } catch (error) { next(error); }
+    });
+
+    app.post("/api/v1/sync/governance", withSession(db), express.json({limit:"32kb"}), (request, response, next) => {
+      try {
+        response.json(governanceHttps.apply(governanceAccount(request), request.body));
+      } catch (error) { next(error); }
+    });
+  }
+
   app.get("/api/v1/session", withSession(db), (request, response) => {
-    response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+    response.json({ account: request.account, organization: organizationFor(request.account) });
   });
 
   app.get("/api/v1/organization/theme", withSession(db), (request, response, next) => {
@@ -324,7 +363,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const account = request.account;
       if (!account.active || account.needsPassword) throw new AuthorityError(403, "forbidden", "Accès réservé aux comptes actifs.");
       const organizationId = account.organizationId;
-      const enabled = organizationModules(db, organizationId).includes("members");
+      const enabled = organizationModules(db, organizationId).includes(MEMBER_DIRECTORY);
       const result = { organizationId, enabled };
       if (enabled && request.query.includeMembers === "1") {
         result.members = db.prepare(`SELECT display_name AS displayName, role FROM accounts
@@ -341,8 +380,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       if (!active || role !== "administrator" || needsPassword) throw new AuthorityError(403, "forbidden", "Réglages réservés à l’administration.");
       const { enabled } = request.body || {};
       if (typeof enabled !== "boolean") throw new AuthorityError(400, "invalid_module", "Choisissez un état valide pour l’annuaire.");
-      const modules = organizationModules(db, organizationId).filter(module => module !== "members");
-      if (enabled) modules.push("members");
+      const modules = organizationModules(db, organizationId).filter(module => module !== MEMBER_DIRECTORY);
+      if (enabled) modules.push(MEMBER_DIRECTORY);
       db.prepare("UPDATE organizations SET modules_json = ? WHERE id = ?").run(JSON.stringify(modules), organizationId);
       response.set("Cache-Control", "no-store").json({ organizationId, enabled });
     } catch (error) { next(error); }
@@ -563,7 +602,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       const email = String(request.body?.email || "").trim().toLowerCase();
       if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthorityError(400, "invalid_email", "Adresse e-mail invalide.");
       const existing = db.prepare("SELECT id, email, active, password_hash FROM accounts WHERE organization_id = ? AND email = ?").get(actor.organizationId, email);
-      const org = organizationProfile(db, actor);
+      const org = organizationFor(actor);
       if (existing) {
         if (!existing.active) throw new AuthorityError(409, "account_disabled", "Ce compte est désactivé.");
         if (existing.password_hash === "invitation-only") {
@@ -591,7 +630,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       }
       const { account, session } = acceptInvitation(db, { ...request.body, createLoginSession: true });
       setSessionCookie(response, session.token, session.expiresAt, cookieSecure);
-      const organization = organizationProfile(db, account);
+      const organization = organizationFor(account);
       response.status(201).json({ account, organization });
     } catch (error) { next(error); }
   });
@@ -602,7 +641,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
         return response.status(429).json({ error: "rate_limited", message: "Trop de tentatives. Réessayez plus tard." });
       }
       const { account, session } = acceptInvitation(db, { ...request.body, createLoginSession: true });
-      const organization = organizationProfile(db, account);
+      const organization = organizationFor(account);
       response.status(201).json({ account, organization, sessionToken: session.token, expiresAt: session.expiresAt });
     } catch (error) { next(error); }
   });

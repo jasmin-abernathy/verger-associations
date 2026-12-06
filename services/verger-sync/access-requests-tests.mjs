@@ -16,6 +16,12 @@ test("access paths: verified domain, pending request, admin-only invitation and 
   createAccount(db,{organizationId:"orgb",role:"administrator",email:"presidence@autre-association.fr",password:"une-phrase-longue-123"});
   createAccount(db, { organizationId: "orga", role: "administrator", email: "copresidence@example.test", password: "une-phrase-longue-123" });
   const emailDeliveries = [];
+  function assertInvitationEmail(mail) {
+    assert.equal(mail.subject, "Votre code d'invitation");
+    assert.ok(mail.text.includes("« J’ai reçu un code d’invitation »"));
+    assert.ok(mail.text.includes("« J’ai un code d’invitation »"));
+    assert.ok(mail.text.includes("« J’ai reçu un code de connexion »"));
+  }
   const joinCode = db.prepare("SELECT join_code FROM organizations WHERE id = 'orga'").get().join_code;
   const app=express();
   mountAuthorityApi(app,{db,allowedOrigins:["https://app.lepotager.org"],nativeOrigins:["https://appassets.androidplatform.net"],
@@ -76,6 +82,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     assert.equal(approved.data.emailed, true);
     assert.equal(emailDeliveries.at(-1).email, payload.email);
     assert.ok(emailDeliveries.at(-1).text.includes(approved.data.invitation.token));
+    assertInvitationEmail(emailDeliveries.at(-1));
     const openInvitation = body => request("/native/invitations/accept", { method: "POST", body });
     const token = approved.data.invitation.token;
     assert.equal((await openInvitation({ token, organizationId: "orgb" })).status, 409);
@@ -104,6 +111,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     });
     assert.equal(manual.status, 201);
     assert.equal(emailDeliveries.at(-1).email, "lecteur@example.test");
+    assertInvitationEmail(emailDeliveries.at(-1));
     const reader = await openInvitation({ token: manual.data.token, password: "une-phrase-longue-123" });
     assert.equal(reader.data.account.role, "reader");
     assert.equal(reader.data.account.memberId, "local-123");
@@ -122,6 +130,7 @@ test("access paths: verified domain, pending request, admin-only invitation and 
     const resend = await request("/invitations/resend",{method:"POST",token:presidentToken,body:{email:"legacy@example.test",role:"administrator"}});
     assert.equal(resend.status,200);
     assert.deepEqual(resend.data,{kind:"invitation",emailed:true,role:"member"});
+    assertInvitationEmail(emailDeliveries.at(-1));
     const code = emailDeliveries.at(-1).text.match(/[A-Za-z0-9_-]{43}/g).at(-1);
     assert.equal((await openInvitation({token:code,password:"court"})).status,400);
     const activation = await openInvitation({token:code,password:"une-phrase-longue-123"});
