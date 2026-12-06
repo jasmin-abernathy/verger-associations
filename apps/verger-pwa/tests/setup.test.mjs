@@ -282,5 +282,32 @@ test("The module tabs show the association name and restrict administration to a
   const member = renderView("more", state, {authority:{account:{...account,role:"member"}}, moreTab:"admin"});
   assert.match(member, /id="modules-tab-organization"[^>]+aria-selected="true"/);
   assert.doesNotMatch(member, /modules-tab-admin|data-view="settings"/);
-  assert.match(member, /data-view="chat"/);
+  assert.doesNotMatch(member, /data-view="chat"/);
+});
+
+
+test("Member directory appears only when enabled and is read-only for every active role", () => {
+  const state = createInitialState("Association");
+  const account = {id:"test", active:true, role:"member", organizationId:state.organization.id};
+  const authority = {account, memberDirectoryEnabled:true, memberDirectory:[{displayName:"A <B>", role:"administrator", email:"private@example.test"}]};
+  for (const role of ["administrator","facilitator","member","reader"]) {
+    const context = {authority:{...authority,account:{...account,role}},moreTab:"community"};
+    const more = renderView("more", state, context);
+    assert.match(more, /data-view="directory">.*<span>Annuaire des membres<\/span>/);
+    assert.doesNotMatch(more, /data-view="chat"/);
+    const directory = renderView("directory", state, context);
+    assert.match(directory, /A &lt;B&gt;/);
+    assert.match(directory, /Administrateur/);
+    assert.doesNotMatch(directory, /private@example.test|data-form=|account-delete/);
+  }
+  for (const denied of [
+    {...authority,memberDirectoryEnabled:false},
+    {...authority,account:{...account,organizationId:"other"}},
+    {...authority,account:{...account,active:false}},
+    {...authority,account:{...account,needsPassword:true}},
+    {...authority,account:null},
+  ]) {
+    assert.doesNotMatch(renderView("more",state,{authority:denied}), /data-view="directory"/);
+    assert.doesNotMatch(renderView("directory",state,{authority:denied}), /A &lt;B&gt;/);
+  }
 });
