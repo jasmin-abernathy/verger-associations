@@ -5,6 +5,7 @@ import { createAuthorityPilotApp } from "./authority-pilot.js";
 import { issueSyncTicket } from "./sync-session.js";
 import { attachSyncTransport } from "./sync-transport.js";
 import { governanceHttpsEnabled } from "./pilot-governance-config.js";
+import { createGovernanceStore } from "./sync-governance.js";
 
 import { sendResetEmail, sendVergerEmail } from "./password-reset.js";
 
@@ -28,7 +29,7 @@ const transportTestEnabled = process.env.VERGER_SYNC_TRANSPORT_TEST === "true";
 const governanceHttpsTest = governanceHttpsEnabled(databaseFile);
 if (transportTestEnabled && governanceHttpsTest) throw new Error("Choisissez un transport de recette à la fois.");
 const governance = transportTestEnabled || governanceHttpsTest
-  ? (await import("./sync-governance.js")).createGovernanceStore(db)
+  ? createGovernanceStore(db)
   : undefined;
 const app = createAuthorityPilotApp({ db, registrationDomains, allowedOrigins, nativeOrigins,
   issueTransportTicket: transportTestEnabled ? token => issueSyncTicket(db, token) : undefined,
