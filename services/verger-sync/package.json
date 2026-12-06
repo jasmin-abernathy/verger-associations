@@ -16,7 +16,7 @@
     "@automerge/automerge-repo": "2.5.6",
     "@automerge/automerge-repo-network-websocket": "2.5.6",
     "@automerge/automerge-repo-storage-nodefs": "2.5.6",
-    "express": "4.21.2",
+    "express": "4.22.3",
     "ws": "8.18.0"
   }
 }
