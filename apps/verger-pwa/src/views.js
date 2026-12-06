@@ -7,8 +7,13 @@ import { MODULES, DEFAULT_MODULES } from "./setup.js";
 import { rememberSessionField } from "./role-entry.js";
 import { DEFAULT_ASSOCIATION_COLOR, normalizeAssociationColor } from "./theme-palette.js";
 
+export function canConsultMembers(state, authority) {
+  const account = authority?.account;
+  return Boolean(account?.active && !account.needsPassword && account.organizationId === state?.organization?.id && authority.memberDirectoryEnabled === true);
+}
+
 export function renderView(name, state, context) {
-  const renderers = { dashboard, members, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
+  const renderers = { dashboard, members, directory, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
   if (["members", "welcome", "settings"].includes(name) && (context.authority?.account?.role !== "administrator" || context.authority.account.organizationId !== state.organization?.id)) {
     return heading("Accès réservé", "Cette page est réservée aux responsables de l'association.");
   }
@@ -31,6 +36,16 @@ function dashboard(state, context) {
     <div class="stats">${stat(memberCount,"membres")}${stat(c.meetings,"réunions")}${stat(c.decisions,"décisions")}${stat(c.openActions,"actions ouvertes")}${stat(c.events,"événements")}${stat(c.volunteerNeeds,"besoins bénévoles")}</div>
     <div class="grid-2"><article class="card"><h2>À faire</h2>${nextActions.length ? `<ul class="clean-list">${nextActions.map(actionRow).join("")}</ul>` : empty("Aucune action ouverte.")}</article>
     <article class="card"><h2>Principe du Verger</h2><p>Les données sont enregistrées d’abord sur cet appareil. La connexion sert à synchroniser, pas à rendre l’application utilisable.</p><p class="muted">Aucun compte externe, aucune publicité, aucune télémétrie.</p></article></div>`;
+}
+
+function directory(state, context) {
+  if (!canConsultMembers(state, context.authority)) return heading("Accès réservé", "L’annuaire des membres n’est pas activé.");
+  const members = context.authority.memberDirectory;
+  const error = context.authority.memberDirectoryError;
+  return `${heading("Annuaire des membres", "Consultez les noms et les rôles des comptes actifs de votre association.")}
+    <article class="card">
+      <div class="card-head"><h2>Membres${Array.isArray(members) ? ` (${members.length})` : ""}</h2><button type="button" class="secondary" data-action="refresh-member-directory">Actualiser</button></div>
+      ${error ? '<p role="status" class="warning">Annuaire indisponible. Réessayez lorsque la connexion sera rétablie.</p>' : !Array.isArray(members) ? '<p role="status">Chargement de l’annuaire…</p>' : members.length ? `<ul class="clean-list">${members.map(member => `<li><strong>${e(member.displayName || "Nom non renseigné")}</strong><span>${e(accountRoleLabel(member.role))}</span></li>`).join("")}</ul>` : empty("Aucun membre.")}</article>`;
 }
 
 function members(state, context) {
@@ -308,7 +323,7 @@ function more(state, context) {
   const tabs = [
     { id:"admin", label:"Administration", icon:"shield-check", links:isAdmin ? [["admin", "Demandes d’accès", "shield-check"], ["members", "Membres et invitations", "users-round"], ["settings", "Réglages de l’association", "settings"], ["welcome", "Accueil des nouveaux", "sprout"]] : [] },
     { id:"organization", label:"Organisation", icon:"clipboard-list", links:available([["meetings", "calendar-days"], ["decisions", "gavel"], ["actions", "list-checks"], ["consultations", "vote"]]) },
-    { id:"community", label:"Vie associative", icon:"leaf", links:available([["events", "calendar-days"], ["volunteers", "hand-heart"], ["help", "heart-handshake"], ["ideas", "lightbulb"], ["resources", "folder-open"]]) },
+    { id:"community", label:"Vie associative", icon:"leaf", links:[...(canConsultMembers(state, context.authority) ? [["directory", "Annuaire des membres", "users-round"]] : []), ...available([["events", "calendar-days"], ["volunteers", "hand-heart"], ["help", "heart-handshake"], ["ideas", "lightbulb"], ["resources", "folder-open"]])] },
     { id:"account", label:"Mon compte", icon:"circle-user-round", links:account ? [["profile", "Mon profil", "user-round"], ["profile", "Notifications", "bell", "profile-notifications"]] : [] },
   ].filter(tab => tab.links.length);
   const active = tabs.find(tab => tab.id === context.moreTab) ?? tabs[0];
@@ -362,7 +377,7 @@ function settings(state, context) {
       <article class="card"><h2>Logo et modules</h2><form data-form="modules" class="form">
         <label>Logo (PNG, JPEG ou WebP)<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
         ${/^data:image\/webp;base64,/.test(state.organization.logoDataUrl || "") ? `<img class="setup-logo-preview" src="${e(state.organization.logoDataUrl)}" alt="Logo actuel"><label class="module-choice"><input name="removeLogo" type="checkbox">Retirer le logo actuel</label>` : ""}
-        <fieldset class="setup-modules"><legend>Modules activés</legend>${MODULES.map(([id,title]) => `<label class="module-choice"><input type="checkbox" name="module" value="${e(id)}" ${(state.organization.modules || DEFAULT_MODULES).includes(id) ? "checked" : ""}><span>${e(title)}</span></label>`).join("")}</fieldset>
+        <fieldset class="setup-modules"><legend>Modules activés</legend><p class="muted">L’annuaire permet aux comptes de l’association de consulter les noms et rôles, sans afficher leurs coordonnées.</p>${MODULES.map(([id,title]) => `<label class="module-choice"><input type="checkbox" name="module" value="${e(id)}" ${(id === "members" && typeof context.authority?.memberDirectoryEnabled === "boolean" ? context.authority.memberDirectoryEnabled : (state.organization.modules || DEFAULT_MODULES).includes(id)) ? "checked" : ""}><span>${e(title)}</span></label>`).join("")}</fieldset>
         <button>Enregistrer</button></form>
         <p class="muted">Domaine : <strong>${e(state.organization.domain || "Non vérifié")}</strong></p></article>
       <article class="card"><h2>Sauvegarde et partage</h2><p>Partagez le lien uniquement avec les personnes qui doivent accéder à cet espace. La sauvegarde contient une copie des données de gestion présentes sur cet appareil.</p><p>Importer une sauvegarde l’ouvre dans un nouvel espace. Vos données actuelles sont conservées.</p><div class="button-row"><button type="button" data-action="copy-link">Copier le lien privé</button><button type="button" class="secondary" data-action="export">Télécharger une sauvegarde</button><button type="button" class="secondary" data-action="import">Importer une sauvegarde</button><input id="import-file" type="file" accept="application/json,.json" hidden></div></article>
