@@ -30,7 +30,9 @@ test("HTTPS : les mêmes droits s’appliquent aux dossiers partagés", async t 
     server.closeAllConnections();
     server.close(() => db.close());
   });
-  const api = "http://127.0.0.1:"+server.address().port+"/api/v1";
+  const base = "http://127.0.0.1:"+server.address().port;
+  const api = base+"/api/v1";
+  assert.deepEqual(await (await fetch(base+"/health")).json(), {ok:true,service:"verger-authority-pilot",syncProvisioned:false,sharedGovernanceTransport:"https"});
   const get = (path, token) => fetch(api+path, {headers:token ? {Authorization:"Bearer "+token} : {}});
   const command = (token, source = origin) => fetch(api+"/sync/governance", {
     method:"POST", headers:{Authorization:"Bearer "+token, Origin:source, "Content-Type":"application/json"},

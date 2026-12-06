@@ -197,9 +197,15 @@ quand il est visible. Choisir un seul transport par instance. Avant l’ouvertur
 à un groupe pilote, vérifier deux comptes sur le chemin HTTPS public, puis
 tester la connexion Android et l’accès à leur groupe de discussion existant.
 
-Le pilote de production garde la configuration par défaut. Les paramètres du
-serveur Automerge historique sont réservés à une instance indépendante à jeton
-partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
+Le mode HTTPS peut être activé explicitement sur le pilote autorisé après
+recette isolée, sauvegarde SQLite en ligne et vérification des droits. Le champ
+`sharedGovernanceTransport: "https"` dans `/health` indique son activation ;
+`syncProvisioned: false` concerne toujours l'ancien service Automerge.
+Ne pas renseigner de jeton Sync partagé pour ce mode. Pour désactiver le
+transport, retirer `VERGER_GOVERNANCE_HTTPS_TEST=true` et redémarrer le service,
+sans supprimer la table `shared_governance` ni restaurer une base ancienne.
+Les paramètres du serveur Automerge historique restent réservés à une instance
+indépendante à jeton partagé. Le mode de recette doit être lancé depuis le dépôt complet, qui
 contient le modèle métier dans `apps/verger-pwa/src/domain.js`.
 
 ### Contrôles d'hébergement pour le pilote

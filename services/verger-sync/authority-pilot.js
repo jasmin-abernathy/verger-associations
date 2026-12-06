@@ -44,7 +44,10 @@ export function createAuthorityPilotApp({
   });
   mountAuthorityApi(app, { db, cookieSecure: true, allowedOrigins, nativeOrigins, deliverPasswordReset, deliverMail, issueTransportTicket, governanceHttps });
   app.get("/health", (_request, response) => {
-    response.json({ ok: true, service: "verger-authority-pilot", syncProvisioned: false });
+    response.json({ ok: true, service: "verger-authority-pilot", syncProvisioned: false,
+      ...(governanceHttps ? { sharedGovernanceTransport: "https" } :
+        issueTransportTicket ? { sharedGovernanceTransport: "websocket" } : {}),
+    });
   });
   app.get("/", (_request, response) => {
     response.type("text/plain").send("Verger Associations — API de test");
