@@ -311,3 +311,13 @@ test("Member directory appears only when enabled and is read-only for every acti
     assert.doesNotMatch(renderView("directory",state,{authority:denied}), /A &lt;B&gt;/);
   }
 });
+
+
+test("Header prioritizes the association name over the application name", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const css = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(html, /<strong id="org-name-header">[^<]*<\/strong>\s*<span class="brand-app-name">Verger Associations<\/span>/);
+  assert.equal((html.match(/id="org-name-header"/g) || []).length, 1);
+  assert.match(css, /\.brand \.brand-app-name\s*\{[^}]*font-weight:\s*400/);
+});
