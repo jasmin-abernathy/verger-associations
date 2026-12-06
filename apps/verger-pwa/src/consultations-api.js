@@ -113,6 +113,12 @@ export function resendInvitation({ email, role, memberId }) {
 
 export function listAssociationAccounts() { return request("/accounts"); }
 export function getOrganizationMemberCount() { return request("/organization/member-count"); }
+export function getMemberDirectory(includeMembers = false) {
+  return request("/organization/member-directory" + (includeMembers ? "?includeMembers=1" : ""));
+}
+export function updateMemberDirectory(enabled) {
+  return request("/organization/member-directory", { method: "PATCH", body: { enabled } });
+}
 
 export function getOrganizationTheme() { return request("/organization/theme"); }
 
