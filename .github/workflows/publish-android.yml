@@ -18,13 +18,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TARGET_REPO: ${{ github.repository }}
       SOURCE_REPO: jasmin-abernathy/simplex-chat
-      RUN_ID: '47646245348'
-      ARTIFACT_ID: '15986922399'
-      ARTIFACT_SHA256: 47275ada6b0d4cd0332f2b7e89eee1bdaeea1abd3ab5dd61e2ab13f05a260616
-      NATIVE_SHA: 876c8e4ffaebfd42f7eef7c237c7803a41a728eb
-      WEB_SHA: 60d27911fd6aea1aa5e95965b3ab5fea1147fae7
-      VERSION_NAME: '0.4.13'
-      VERSION_CODE: '15'
+      RUN_ID: '47651777132'
+      ARTIFACT_ID: '15989267576'
+      ARTIFACT_SHA256: 00bd90511d90039bda51123bfdaf86229badc94faf4a48bf2e7576c3379495df
+      NATIVE_SHA: dcd0a9152c4bba3b778dcf55c318a2609572351a
+      WEB_SHA: 6589a1e34dfa0e287f9eba4cef8b094bb81d0046
+      VERSION_NAME: '0.4.15'
+      VERSION_CODE: '17'
       CERT_SHA256: 576bade0855679ecde0324ef0073ea5428ea9910e6e3cdb999ff030f07fec0ec
     steps:
       - name: Confirm repository, source build and artifact
@@ -63,18 +63,19 @@ jobs:
             exit 1
           fi
           cat > notes.md <<'EOF'
-          Version pilote Android 0.4.13 (ARM64). Compilation et contrôles automatiques réussis.
+          Version pilote Android 0.4.15 (ARM64). Compilation et contrôles automatiques réussis.
 
           - Administration et navigation par onglets, couleur commune et annuaire des membres.
-          - Préférences de notification et corrections visuelles.
+          - Nom de l’association en tête, suppression du bandeau redondant de messagerie, compteur de messages non lus dans le menu.
+          - Logo original dans les en-têtes de discussion SimpleX, préférences de notification et maintien de « Rester connecté ».
           - Messagerie SimpleX intégrée ; recette sur deux appareils et validation de la synchronisation serveur encore nécessaires.
 
           Installez le fichier APK par-dessus une installation Verger existante, sans désinstaller l’application. La compatibilité avec les versions installées dépend de la signature et de l’identifiant du paquet, vérifiés lors de la compilation. Cette version nécessite une API serveur compatible pour les nouvelles fonctionnalités ; elle n’est pas une version stable.
 
           Sources libres AGPL-3.0 :
-          - [Client et serveur Verger au commit exact](https://github.com/jasmin-abernathy/verger-associations/tree/60d27911fd6aea1aa5e95965b3ab5fea1147fae7)
-          - [Code Android/SimpleX au commit exact](https://github.com/jasmin-abernathy/simplex-chat/tree/876c8e4ffaebfd42f7eef7c237c7803a41a728eb)
-          - [Compilation et signature](https://github.com/jasmin-abernathy/simplex-chat/actions/runs/47646245348)
+          - [Client et serveur Verger au commit exact](https://github.com/jasmin-abernathy/verger-associations/tree/6589a1e34dfa0e287f9eba4cef8b094bb81d0046)
+          - [Code Android/SimpleX au commit exact](https://github.com/jasmin-abernathy/simplex-chat/tree/dcd0a9152c4bba3b778dcf55c318a2609572351a)
+          - [Compilation et signature](https://github.com/jasmin-abernathy/simplex-chat/actions/runs/47651777132)
 
           Le fichier SHA256SUMS.txt permet de contrôler l’intégrité du téléchargement.
           EOF
