@@ -322,3 +322,13 @@ button.module-link.secondary {
   border-color: var(--border);
 }
 #admin-access-requests, #profile-notifications { scroll-margin-block-start: 6rem; }
+.module-tabs button, .module-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+}
+.module-icon {
+  width: 1.1em;
+  height: 1.1em;
+  flex: none;
+}

@@ -278,7 +278,7 @@ test("The module tabs show the association name and restrict administration to a
   assert.match(admin, /id="modules-tab-admin"[^>]+aria-selected="true"/);
   assert.ok(admin.indexOf('id="modules-tab-admin"') < admin.indexOf('id="modules-tab-organization"'));
   assert.match(admin, /id="modules-panel-community"[^>]+ hidden>/);
-  assert.match(admin, /data-view="settings">Réglages de l’association/);
+  assert.match(admin, /data-view="settings">.*aria-hidden="true".*<span>Réglages de l’association<\/span>/);
   const member = renderView("more", state, {authority:{account:{...account,role:"member"}}, moreTab:"admin"});
   assert.match(member, /id="modules-tab-organization"[^>]+aria-selected="true"/);
   assert.doesNotMatch(member, /modules-tab-admin|data-view="settings"/);

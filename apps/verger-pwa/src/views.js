@@ -1,3 +1,4 @@
+import { moduleIcon } from "./module-icons.js";
 import { DECISION_METHODS, WELCOME_STEPS, activeRecords, counts } from "./domain.js";
 import { empty, escapeHtml as e, formatDate, heading, stat } from "./helpers.js";
 import { meetingCard } from "./meetings.js";
@@ -301,19 +302,21 @@ function more(state, context) {
   const account = context.authority?.account;
   const isAdmin = account?.role === "administrator" && account.organizationId === state.organization?.id;
   const labels = new Map(MODULES);
-  const available = modules => modules.filter(id => enabled.includes(id)).map(id => [id, labels.get(id)]);
+  const available = modules => modules
+    .filter(([id]) => enabled.includes(id))
+    .map(([id, icon]) => [id, labels.get(id), icon]);
   const tabs = [
-    { id:"admin", label:"Administration", links:isAdmin ? [["admin", "Demandes d’accès"], ["members", "Membres et invitations"], ["settings", "Réglages de l’association"], ["welcome", "Accueil des nouveaux"]] : [] },
-    { id:"organization", label:"Organisation", links:available(["meetings", "decisions", "actions", "consultations"]) },
-    { id:"community", label:"Vie associative", links:available(["events", "volunteers", "help", "ideas", "resources", "chat"]) },
-    { id:"account", label:"Mon compte", links:account ? [["profile", "Mon profil"], ["profile", "Notifications", "profile-notifications"]] : [] },
+    { id:"admin", label:"Administration", icon:"shield-check", links:isAdmin ? [["admin", "Demandes d’accès", "shield-check"], ["members", "Membres et invitations", "users-round"], ["settings", "Réglages de l’association", "settings"], ["welcome", "Accueil des nouveaux", "sprout"]] : [] },
+    { id:"organization", label:"Organisation", icon:"clipboard-list", links:available([["meetings", "calendar-days"], ["decisions", "gavel"], ["actions", "list-checks"], ["consultations", "vote"]]) },
+    { id:"community", label:"Vie associative", icon:"leaf", links:available([["events", "calendar-days"], ["volunteers", "hand-heart"], ["help", "heart-handshake"], ["ideas", "lightbulb"], ["resources", "folder-open"], ["chat", "messages-square"]]) },
+    { id:"account", label:"Mon compte", icon:"circle-user-round", links:account ? [["profile", "Mon profil", "user-round"], ["profile", "Notifications", "bell", "profile-notifications"]] : [] },
   ].filter(tab => tab.links.length);
   const active = tabs.find(tab => tab.id === context.moreTab) ?? tabs[0];
   return `${heading("Tous les modules", "", state.organization?.name)}
     ${active ? `<div class="module-tabs" role="tablist" aria-label="Catégories de modules">${tabs.map(tab =>
-      `<button role="tab" class="secondary" type="button" id="modules-tab-${tab.id}" aria-controls="modules-panel-${tab.id}" aria-selected="${tab === active}" tabindex="${tab === active ? 0 : -1}" data-more-tab="${tab.id}">${e(tab.label)}</button>`).join("")}</div>
+      `<button role="tab" class="secondary" type="button" id="modules-tab-${tab.id}" aria-controls="modules-panel-${tab.id}" aria-selected="${tab === active}" tabindex="${tab === active ? 0 : -1}" data-more-tab="${tab.id}">${moduleIcon(tab.icon)}<span>${e(tab.label)}</span></button>`).join("")}</div>
     ${tabs.map(tab => `<div role="tabpanel" class="module-tab-panel" id="modules-panel-${tab.id}" aria-labelledby="modules-tab-${tab.id}"${tab === active ? "" : " hidden"}>
-      ${tab.links.map(([id,label,focus]) => `<button class="module-link secondary" type="button" data-action="open-view" data-view="${e(id)}"${focus ? ` data-focus="${e(focus)}"` : ""}>${e(label)}</button>`).join("")}</div>`).join("")}` : empty("Aucun module disponible.")}`;
+      ${tab.links.map(([id,label,icon,focus]) => `<button class="module-link secondary" type="button" data-action="open-view" data-view="${e(id)}"${focus ? ` data-focus="${e(focus)}"` : ""}>${moduleIcon(icon)}<span>${e(label)}</span></button>`).join("")}</div>`).join("")}` : empty("Aucun module disponible.")}`;
 }
 
 function admin(state, context) {
