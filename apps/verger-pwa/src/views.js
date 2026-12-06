@@ -308,7 +308,7 @@ function more(state, context) {
   const tabs = [
     { id:"admin", label:"Administration", icon:"shield-check", links:isAdmin ? [["admin", "Demandes d’accès", "shield-check"], ["members", "Membres et invitations", "users-round"], ["settings", "Réglages de l’association", "settings"], ["welcome", "Accueil des nouveaux", "sprout"]] : [] },
     { id:"organization", label:"Organisation", icon:"clipboard-list", links:available([["meetings", "calendar-days"], ["decisions", "gavel"], ["actions", "list-checks"], ["consultations", "vote"]]) },
-    { id:"community", label:"Vie associative", icon:"leaf", links:available([["events", "calendar-days"], ["volunteers", "hand-heart"], ["help", "heart-handshake"], ["ideas", "lightbulb"], ["resources", "folder-open"], ["chat", "messages-square"]]) },
+    { id:"community", label:"Vie associative", icon:"leaf", links:available([["events", "calendar-days"], ["volunteers", "hand-heart"], ["help", "heart-handshake"], ["ideas", "lightbulb"], ["resources", "folder-open"]]) },
     { id:"account", label:"Mon compte", icon:"circle-user-round", links:account ? [["profile", "Mon profil", "user-round"], ["profile", "Notifications", "bell", "profile-notifications"]] : [] },
   ].filter(tab => tab.links.length);
   const active = tabs.find(tab => tab.id === context.moreTab) ?? tabs[0];
