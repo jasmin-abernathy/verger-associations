@@ -92,3 +92,42 @@ test("A profile change is limited to the signed-in administrator's organization"
     db.close();
   }
 });
+
+test("Only an active administrator can set the shared color of their association", async () => {
+  const db = openAuthorityDatabase(":memory:");
+  const organizationId = createOrganization(db, { name: "Première association" });
+  const otherId = createOrganization(db, { name: "Seconde association" });
+  const tokenFor = (role, id = organizationId) => createSession(db, createAccount(db, {
+    organizationId: id, email: role + "@association-test.fr", password: "mot-de-passe-initial", role,
+  })).token;
+  const admin = tokenFor("administrator");
+  const member = tokenFor("member");
+  const facilitator = tokenFor("facilitator");
+  const other = tokenFor("reader", otherId);
+  const app = createAuthorityPilotApp({db, registrationDomains: ["association-test.fr"]});
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const call = (path, token, body) => fetch(origin + "/api/v1/" + path, {
+    method: body ? "PATCH" : "GET",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", Origin: origin },
+    body: body && JSON.stringify(body),
+  });
+  const theme = "organization/theme";
+  try {
+    assert.equal((await (await call(theme, member)).json()).themeColor, null);
+    assert.equal((await call(theme, member, {themeColor:"#a615cd"})).status, 403);
+    assert.equal((await call(theme, facilitator, {themeColor:"#a615cd"})).status, 403);
+    assert.equal((await call(theme, admin, {themeColor:"red"})).status, 400);
+    const saved = await call(theme, admin, {organizationId:otherId, themeColor:"#A615CD"});
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), {organizationId, themeColor:"#a615cd"});
+    assert.deepEqual(await (await call(theme, member)).json(), {organizationId, themeColor:"#a615cd"});
+    assert.equal((await (await call("session", member)).json()).organization.themeColor, "#a615cd");
+    assert.deepEqual(await (await call(theme, other)).json(), {organizationId:otherId, themeColor:null});
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+  }
+});

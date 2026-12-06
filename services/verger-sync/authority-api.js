@@ -35,7 +35,7 @@ function organizationMemberCount(db, organizationId) {
 
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
-    logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
+    theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
   profile.memberCount = organizationMemberCount(db, account.organizationId);
   return profile;
@@ -274,6 +274,30 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   app.get("/api/v1/session", withSession(db), (request, response) => {
     response.json({ account: request.account, organization: organizationProfile(db, request.account) });
+  });
+
+  app.get("/api/v1/organization/theme", withSession(db), (request, response, next) => {
+    try {
+      const { organizationId } = request.account;
+      const { themeColor } = db.prepare("SELECT theme_color AS themeColor FROM organizations WHERE id = ?").get(organizationId);
+      response.json({ organizationId, themeColor });
+    } catch (error) { next(error); }
+  });
+
+  app.patch("/api/v1/organization/theme", withSession(db), (request, response, next) => {
+    try {
+      const { organizationId, role, needsPassword } = request.account;
+      if (role !== "administrator" || needsPassword) {
+        throw new AuthorityError(403, "forbidden", "La couleur est réservée à l’administration de l’association.");
+      }
+      const { themeColor } = request.body || {};
+      if (typeof themeColor !== "string" || !/^#[a-f0-9]{6}$/i.test(themeColor)) {
+        throw new AuthorityError(400, "invalid_theme_color", "Choisissez une couleur au format #RRGGBB.");
+      }
+      const color = themeColor.toLowerCase();
+      db.prepare("UPDATE organizations SET theme_color = ? WHERE id = ?").run(color, organizationId);
+      response.json({ organizationId, themeColor: color });
+    } catch (error) { next(error); }
   });
 
   // All signed-in roles can read the aggregate for their own association.

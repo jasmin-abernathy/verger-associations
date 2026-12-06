@@ -1,3 +1,4 @@
+import { createActivityAlerts } from "../src/activity-alerts.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createInitialState } from "../src/domain.js";
@@ -159,16 +160,15 @@ test("Co-presidents can activate an invitation and administrators see accounts w
   const state=createInitialState("ALDEBARAN");
   const directory=[{id:"owner",email:"presidence@example.org",role:"administrator",active:true,needsPassword:false},{id:"member",email:"bureau@example.org",role:"facilitator",active:true,needsPassword:false,memberId:null}];
   const authority={account:{id:"owner",role:"administrator",organizationId:state.organization.id},associationAccounts:directory,associationInvitations:[{id:"invite",email:"invited@example.org",role:"member"}]};
-  for(const view of ["admin","members"]){
-    const rendered=renderView(view,state,{authority});
-    assert.match(rendered,/Comptes de l’association \(2\)/);
-    assert.match(rendered,/bureau@example.org/);
-    assert.match(rendered,/sans fiche locale/);
-    assert.match(rendered,/data-form="account-role" data-id="member"/);
-    assert.doesNotMatch(rendered,/data-form="account-role" data-id="owner"/);
-    assert.match(rendered,/invited@example.org/);
-    assert.match(rendered,/data-action="refresh-accounts"/);
-  }
+  const rendered = renderView("members", state, {authority});
+  assert.match(rendered, /Comptes de l’association \(2\)/);
+  assert.match(rendered, /bureau@example.org/);
+  assert.match(rendered, /sans fiche locale/);
+  assert.match(rendered, /data-form="account-role" data-id="member"/);
+  assert.doesNotMatch(rendered, /data-form="account-role" data-id="owner"/);
+  assert.match(rendered, /invited@example.org/);
+  assert.match(rendered, /data-action="refresh-accounts"/);
+  assert.match(renderView("admin", state, {authority}), /data-view="members">Gérer les membres/);
   const regular={...authority,account:{id:"member",role:"facilitator",organizationId:state.organization.id}};
   assert.doesNotMatch(renderView("admin",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
   assert.doesNotMatch(renderView("members",state,{authority:regular}),/bureau@example.org|Comptes de l’association/);
@@ -179,14 +179,15 @@ test("Administrators can delete accounts or invitations and see the actual group
   const state=createInitialState("ALDEBARAN");
   const account={id:"owner",role:"administrator",organizationId:state.organization.id};
   const authority={account,associationAccounts:[{id:"owner",email:"owner@example.test",role:"administrator",active:true},{id:"other",email:"other@example.test",role:"member",active:true}],associationInvitations:[{id:"invite",email:"pending@example.test",role:"member"}],messagingRegistry:{state:"reserved",stage:"reading_link"}};
-  const html=renderView("admin",state,{authority,embeddedSimplex:true});
+  const html=renderView("members",state,{authority,embeddedSimplex:true});
   assert.match(html,/data-form="account-delete" data-id="other"/);
   assert.doesNotMatch(html,/data-form="account-delete" data-id="owner"/);
   assert.match(html,/data-form="account-invitation-delete" data-id="invite"/);
   assert.match(html,/name="confirmEmail"/);
-  assert.match(html,/rattachement au serveur en attente/);
-  assert.match(html,/Lecture du lien existant/);
-  assert.match(html,/Ouvrir \/ synchroniser la discussion/);
+  const admin = renderView("admin", state, {authority, embeddedSimplex:true});
+  assert.match(admin,/rattachement au serveur en attente/);
+  assert.match(admin,/Lecture du lien existant/);
+  assert.match(admin,/Ouvrir \/ synchroniser la discussion/);
 });
 
 test("Dashboard counts all registered active roles, without adding local duplicate records",()=>{
@@ -232,4 +233,54 @@ test("Remembered session uses only the native bridge and the pinned API base",as
   base=SESSION_ORIGIN;
   assert.equal(await store.read(),"");
   assert.deepEqual(operations,["read","save","read","clear","read"]);
+});
+
+test("The admin's shared color takes precedence over a local color and is absent from member settings", () => {
+  const state = createInitialState("Association");
+  state.organization.themeColor = "#223344";
+  const account = {id:"admin", organizationId:state.organization.id, role:"administrator"};
+  const settings = renderView("settings", state, {authority:{account}, themeColor:"#834581"});
+  assert.match(settings, /name="themeColor" type="color" value="#834581"/);
+  assert.match(settings, /Télécharger une sauvegarde/);
+  const member = { ...account, role:"member" };
+  assert.doesNotMatch(renderView("settings", state, {authority:{account:member}}), /name="themeColor"/);
+  const activity = {consultations:{enabled:true}, accessRequests:{enabled:false}};
+  assert.doesNotMatch(renderView("profile", state, {authority:{account:member}, activity}), /name="themeColor"|name="accessRequests"/);
+  assert.match(renderView("profile", state, {authority:{account}, activity}), /name="accessRequests"/);
+});
+
+test("Optional alerts are scoped and persist without replaying older items", () => {
+  const contents = new Map();
+  const storage = { getItem: key => contents.get(key), setItem: (key, value) => contents.set(key, value) };
+  const account = { id:"member", organizationId:"jardins" };
+  let alerts = createActivityAlerts(storage, "/api/v1", account);
+  assert.equal(alerts.observe("consultations", [{id:"old"}], false), 0);
+  alerts.toggle("consultations", true);
+  assert.equal(alerts.observe("consultations", [{id:"old"}], false), 0);
+  assert.equal(alerts.observe("consultations", [{id:"old"}, {id:"new"}], false), 1);
+  alerts = createActivityAlerts(storage, "/api/v1", account);
+  assert.deepEqual(alerts.state.consultations.unseen, ["new"]);
+  assert.equal(alerts.observe("consultations", [{id:"new"}], false), 0);
+  alerts.markSeen("consultations");
+  assert.deepEqual(alerts.state.consultations.unseen, []);
+  assert.equal(alerts.observe("consultations", [{id:"new"}, {id:"seen"}], true), 0);
+  assert.equal(createActivityAlerts(storage, "/api/v1", {...account, organizationId:"rives"}).state.consultations.enabled, false);
+  assert.equal(createActivityAlerts(storage, "/api/v1", {...account, id:"admin"}).state.consultations.enabled, false);
+  alerts.toggle("consultations", false);
+  assert.equal(alerts.observe("consultations", [{id:"later"}], false), 0);
+});
+
+test("The module tabs show the association name and restrict administration to admins", () => {
+  const state = createInitialState("Les Jardins du Canal");
+  const account = {id:"test", role:"administrator", organizationId:state.organization.id};
+  const admin = renderView("more", state, {authority:{account}});
+  assert.match(admin, /class="eyebrow">Les Jardins du Canal/);
+  assert.match(admin, /id="modules-tab-admin"[^>]+aria-selected="true"/);
+  assert.ok(admin.indexOf('id="modules-tab-admin"') < admin.indexOf('id="modules-tab-organization"'));
+  assert.match(admin, /id="modules-panel-community"[^>]+ hidden>/);
+  assert.match(admin, /data-view="settings">Réglages de l’association/);
+  const member = renderView("more", state, {authority:{account:{...account,role:"member"}}, moreTab:"admin"});
+  assert.match(member, /id="modules-tab-organization"[^>]+aria-selected="true"/);
+  assert.doesNotMatch(member, /modules-tab-admin|data-view="settings"/);
+  assert.match(member, /data-view="chat"/);
 });

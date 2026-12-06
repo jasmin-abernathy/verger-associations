@@ -1,7 +1,8 @@
+import { createActivityAlerts } from "./activity-alerts.js";
 import { readSimplexLink, saveSimplexLink } from "./simplex.js";
 import { DEFAULT_MODULES, MODULES, renderSetupWizard } from "./setup.js";
 import { renderRoleEntry, roleForAccount, ENTRY_ROLES } from "./role-entry.js";
-import { applyAssociationPalette } from "./theme-palette.js";
+import { applyAssociationPalette, DEFAULT_ASSOCIATION_COLOR, normalizeAssociationColor } from "./theme-palette.js";
 import {
   addAction,
   addAgendaItem,
@@ -68,6 +69,8 @@ import {
   listMessagingMembers,
   listAssociationAccounts,
   getOrganizationMemberCount,
+  getOrganizationTheme,
+  updateOrganizationTheme,
   changeAssociationAccountRole,
   deleteAssociationAccount,
   deleteAssociationInvitation,
@@ -87,7 +90,7 @@ import {
 } from "./consultations-api.js";
 
 const panels = [...document.querySelectorAll("[data-panel]")];
-const navItems = [...document.querySelectorAll("[data-view]")];
+const navItems = [...document.querySelectorAll(".sidebar [data-view]")];
 const headerName = document.getElementById("org-name-header");
 const connectionState = document.getElementById("connection-state");
 const installButton = document.getElementById("install-app");
@@ -95,9 +98,11 @@ const accessibleButton = document.getElementById("accessible-mode");
 const backButton = document.getElementById("back-button");
 const accessButton = document.getElementById("access-alert");
 const toast = document.getElementById("toast");
+const activityButton = document.getElementById("activity-alert");
 const query = new URLSearchParams(location.search);
 const publicPollId = query.get("publicPoll") || "";
 let currentView = publicPollId ? "consultations" : "dashboard";
+let moreTab = "";
 let unreadContext = {token:"",organizationId:""};
 let messagingUnreadCount = 0;
 let restoringSession = !publicPollId && canRememberNativeSession();
@@ -127,8 +132,9 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,memberCount:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,themeColor:null,memberCount:null,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
   pollRoute = "";
+  moreTab = "";
 }
 async function enterAssociation(data) {
   if (!data.account || !data.organization || data.account.organizationId !== data.organization.id) throw new Error("Compte et association incohérents");
@@ -158,6 +164,7 @@ let authorityState = {
   results: null,
   error: "",
   organization: null,
+  themeColor: null,
   memberCount: null,
   memberInvitation: null,
   accountInvitation: null,
@@ -337,6 +344,7 @@ async function handleSetupForm(form, type, values) {
       setup.active = false;
       entry.view = "inside";
       authorityState.account = data.account;
+      authorityState.themeColor = normalizeAssociationColor(data.organization.themeColor);
       refreshRememberedAssociations();
       currentView = "dashboard";
       showToast("Association créée et domaine vérifié ✓");
@@ -373,6 +381,10 @@ function context() {
     embeddedSimplex,
     rememberSessionAvailable: canRememberNativeSession(),
     authority: authorityState,
+    themeColor: authorityState.themeColor,
+    moreTab,
+    activity: activityAlerts()?.state,
+    canOpenAndroidNotifications: typeof window.VergerNative?.openNotificationSettings === "function",
     simplexLink: readSimplexLink(localStorage, handle.url),
     setupNeeded: currentDoc()?.organization?.setupCompleted !== true,
   };
@@ -407,8 +419,7 @@ function render() {
     icon.src = hasLogo ? logoDataUrl : "./icon.svg";
     icon.classList.toggle("association-logo", hasLogo);
   }
-  const color = onboarding ? setup.themeColor : state.organization?.themeColor;
-  applyAssociationPalette(document.documentElement, color, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false);
+  renderAssociationPalette(onboarding);
   headerName.textContent = authorityState.publicMode ? "Résultats publics" : (state.organization?.name || "Mon association");
   if (!onboarding && !viewAllowed(currentView, state)) currentView = "dashboard";
   for (const panel of panels) {
@@ -420,7 +431,10 @@ function render() {
   }
   for (const item of navItems) {
     item.hidden = entryVisible || onboarding || ["members", "welcome", "settings"].includes(item.dataset.view) || !viewAllowed(item.dataset.view, state);
-    item.classList.toggle("is-active", item.dataset.view === currentView);
+    const active = !item.hidden && item.dataset.view === currentView;
+    item.classList.toggle("is-active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
   }
   trackNavigation({
     view: currentView,
@@ -430,6 +444,9 @@ function render() {
     step: onboarding ? setup.step : 0,
     poll: currentView === "consultations" ? pollRoute : "",
   });
+  if (currentView === "consultations" && !pollRoute) activityAlerts()?.markSeen("consultations");
+  if (currentView === "admin") activityAlerts()?.markSeen("accessRequests");
+  renderActivityIndicator();
   renderAccessIndicator();
   syncMessagingIndicator();
   updateConnectionState();
@@ -460,11 +477,22 @@ function mutate(action, successMessage) {
 async function handleForm(form) {
   const type = form.dataset.form;
   const values = formValues(form);
+  if (type === "activity-preferences") {
+    const alerts = activityAlerts();
+    if (!alerts) return;
+    alerts.toggle("consultations", values.consultations === "on");
+    if (isAdministrator()) alerts.toggle("accessRequests", values.accessRequests === "on");
+    void refreshActivityConsultations();
+    if (isAdministrator()) checkAccessRequests();
+    renderActivityIndicator();
+    showToast("Préférences de notification enregistrées");
+    return;
+  }
   if (type.startsWith("setup-")) {
     await handleSetupForm(form, type, values);
     return;
   }
-  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "account-invite"].includes(type) && !isAdministrator()) {
+  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "association-theme", "account-invite"].includes(type) && !isAdministrator()) {
     showToast("Fonction réservée aux administrateurs", true);
     return;
   }
@@ -660,6 +688,10 @@ async function handleForm(form) {
       }, "Association mise à jour");
       break;
     }
+    case "association-theme": {
+      await saveAssociationTheme(form, values.themeColor);
+      return;
+    }
     case "modules": {
       let logoDataUrl = "";
       try {
@@ -676,7 +708,6 @@ async function handleForm(form) {
       }
       mutate((doc) => {
         doc.organization.modules = new FormData(form).getAll("module").filter(m => MODULES.some(([id]) => id === m));
-        doc.organization.themeColor = /^#[\da-fA-F]{6}$/.test(values.themeColor || "") ? values.themeColor : "#315f3a";
         if (logoDataUrl) doc.organization.logoDataUrl = logoDataUrl;
         else if (values.removeLogo) delete doc.organization.logoDataUrl;
       }, "Personnalisation enregistrée");
@@ -773,6 +804,7 @@ async function loadAuthority() {
       await refreshAccessRequests();
       const data = await listPolls();
       authorityState.polls = data.polls || [];
+      observeActivity("consultations", authorityState.polls);
     } else {
       authorityState.polls = [];
       authorityState.accessRequests = [];
@@ -829,8 +861,76 @@ async function refreshAssociationMemberCount() {
   } catch { /* Retain the last confirmed count during temporary offline periods. */ }
   finally { if (memberCountRequest === pending) memberCountRequest = null; }
 }
+function currentAssociationColor() {
+  const account = authorityState.account;
+  return account?.organizationId === currentDoc()?.organization?.id
+    ? authorityState.themeColor ?? DEFAULT_ASSOCIATION_COLOR
+    : DEFAULT_ASSOCIATION_COLOR;
+}
+
+function renderAssociationPalette(onboarding = setup.active && entry.view === "create") {
+  const root = document.documentElement;
+  const dark = root.dataset.accessible !== "true" && (window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false);
+  const palette = applyAssociationPalette(root, onboarding ? setup.themeColor : currentAssociationColor(), dark);
+  window.VergerNative?.setAssociationTheme?.(palette["--green"], palette["--button-text"]);
+}
+
+let themeRequest = null;
+let themeSave = null;
+
+function isCurrentAssociation(account, organizationId) {
+  return authorityState.account === account &&
+    organizationId === account.organizationId && organizationId === currentDoc()?.organization?.id;
+}
+
+async function refreshAssociationTheme() {
+  const account = authorityState.account;
+  if (!account?.active || !navigator.onLine || themeSave === account || themeRequest?.account === account) return;
+  const pending = { account };
+  themeRequest = pending;
+  try {
+    const { organizationId, themeColor } = await getOrganizationTheme();
+    if (themeRequest !== pending || !isCurrentAssociation(account, organizationId)) return;
+    const color = normalizeAssociationColor(themeColor);
+    if (color === authorityState.themeColor) return;
+    authorityState.themeColor = color;
+    renderAssociationPalette();
+    const picker = document.querySelector('[data-form="association-theme"] input[name="themeColor"]');
+    if (picker && color && picker.value === picker.defaultValue) {
+      picker.defaultValue = color;
+      picker.value = color;
+    }
+  } catch { /* Keep the last confirmed color during temporary connection failures. */ }
+  finally { if (themeRequest === pending) themeRequest = null; }
+}
+
+async function saveAssociationTheme(form, color) {
+  const account = authorityState.account;
+  if (themeSave === account) return;
+  themeRequest = null;
+  themeSave = account;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const { organizationId, themeColor } = await updateOrganizationTheme(color);
+    if (!isCurrentAssociation(account, organizationId)) return;
+    authorityState.themeColor = normalizeAssociationColor(themeColor);
+    const picker = form.elements.themeColor;
+    picker.defaultValue = currentAssociationColor();
+    renderAssociationPalette();
+    showToast("Couleur enregistrée pour toute l’association");
+  } catch (error) {
+    if (authorityState.account === account) showToast(authorityMessage(error), true);
+  } finally {
+    if (themeSave === account) themeSave = null;
+    submit.disabled = false;
+  }
+}
+
 function checkAssociationAccounts() {
   if (document.hidden) return;
+  void refreshAssociationTheme();
+  void refreshActivityConsultations();
   if (currentView === "dashboard") void refreshAssociationMemberCount();
   if (["admin","members"].includes(currentView) && isAdministrator()) void refreshAssociationAccounts();
 }
@@ -851,6 +951,7 @@ async function refreshAuthorityPolls() {
   if (!authorityState.account) return;
   const data = await listPolls();
   authorityState.polls = data.polls || [];
+  observeActivity("consultations", authorityState.polls);
   await refreshAccessRequests();
 }
 
@@ -858,6 +959,7 @@ async function applyOrganizationProfile(profile) {
   const local = currentDoc()?.organization;
   if (!profile || profile.id !== local?.id) return;
   authorityState.organization = profile;
+  authorityState.themeColor = normalizeAssociationColor(profile.themeColor);
   if (Number.isSafeInteger(profile.memberCount) && profile.memberCount >= 0) authorityState.memberCount = profile.memberCount;
   if (profile.logoDataUrl === null && local.logoDataUrl && isAdministrator()) {
     try {
@@ -875,6 +977,68 @@ async function applyOrganizationProfile(profile) {
   }
 }
 
+let activityIdentity = null;
+let activity = null;
+let activityRequest = null;
+
+function activityAlerts() {
+  const account = authorityState.account;
+  if (!account?.active || account.needsPassword || account.organizationId !== currentDoc()?.organization?.id) {
+    activityIdentity = activity = null;
+    return null;
+  }
+  const server = getApiBaseUrl();
+  const identity = JSON.stringify([server, account.organizationId, account.id]);
+  if (identity !== activityIdentity) {
+    activityIdentity = identity;
+    activity = createActivityAlerts(localStorage, server, account);
+  }
+  return activity;
+}
+
+function renderActivityIndicator() {
+  const alerts = activityAlerts()?.state;
+  const consultations = alerts?.consultations.unseen.length ?? 0;
+  const requests = isAdministrator() ? alerts?.accessRequests.unseen.length ?? 0 : 0;
+  const count = consultations + requests;
+  activityButton.hidden = !count;
+  activityButton.textContent = count === 1 ? "1 nouveauté" : count + " nouveautés";
+  const consultationCount = document.getElementById("consultation-alert-count");
+  if (consultationCount) consultationCount.textContent = consultations || "";
+  const accessCount = document.getElementById("access-alert-count");
+  if (accessCount) accessCount.textContent = requests || "";
+}
+
+function observeActivity(kind, items) {
+  const alerts = activityAlerts();
+  if (!alerts?.state[kind].enabled) return;
+  const consultations = kind === "consultations";
+  const account = authorityState.account;
+  if ((!consultations && !isAdministrator()) || (consultations && !viewAllowed("consultations"))) return;
+  const eligible = consultations ? items.filter(poll => poll.status === "open" && poll.createdBy !== account.id) : items;
+  const viewing = consultations ? currentView === "consultations" && !pollRoute : currentView === "admin";
+  const added = alerts.observe(kind, eligible, viewing && !document.hidden);
+  renderActivityIndicator();
+  if (added && typeof window.VergerNative?.postActivityNotification === "function") {
+    window.VergerNative.postActivityNotification(kind, added);
+  }
+}
+
+async function refreshActivityConsultations() {
+  const alerts = activityAlerts();
+  const account = authorityState.account;
+  if (!alerts?.state.consultations.enabled || !viewAllowed("consultations") ||
+      !navigator.onLine || activityRequest?.account === account) return;
+  const pending = { account };
+  activityRequest = pending;
+  try {
+    const { polls } = await listPolls();
+    if (activityRequest !== pending || !isCurrentAssociation(account, account.organizationId)) return;
+    observeActivity("consultations", polls || []);
+  } catch { /* Retry only while the app can reach the association. */ }
+  finally { if (activityRequest === pending) activityRequest = null; }
+}
+
 function renderAccessIndicator() {
   const count = isAdministrator() ? authorityState.accessRequests.length : 0;
   accessButton.hidden = !count;
@@ -890,6 +1054,7 @@ async function refreshAccessRequests() {
   const changed = Boolean(authorityState.accessError) || JSON.stringify(updated) !== JSON.stringify(authorityState.accessRequests);
   authorityState.accessError = "";
   authorityState.accessRequests = updated;
+  observeActivity("accessRequests", updated);
   renderAccessIndicator();
   if (changed && ["admin", "dashboard"].includes(currentView)) render();
 }
@@ -1131,6 +1296,7 @@ async function logOutAuthority() {
   authorityState.selectedPoll = null;
   authorityState.results = null;
   authorityState.organization = null;
+  authorityState.themeColor = null;
   authorityState.memberCount = null;
   authorityState.memberInvitation = null;
   authorityState.accountInvitation = null;
@@ -1147,6 +1313,7 @@ async function logOutAuthority() {
   entry.view = entry.associations.length ? "login" : "choices";
   currentView = "dashboard";
   pollRoute = "";
+  moreTab = "";
   showToast("Déconnecté");
   render();
 }
@@ -1279,6 +1446,7 @@ function setAccessible(enabled) {
   document.documentElement.dataset.accessible = String(enabled);
   accessibleButton.setAttribute("aria-pressed", String(enabled));
   accessibleButton.textContent = enabled ? "Version standard" : "Version accessible";
+  renderAssociationPalette();
   try { localStorage.setItem(STORAGE_KEYS.accessible, String(enabled)); } catch {}
 }
 
@@ -1327,7 +1495,7 @@ function openEmbeddedChat() {
     showToast("Connectez-vous à votre association avant d’ouvrir la messagerie.",true);
     return;
   }
-  window.VergerNative.openChat(token, org.id, org.themeColor || "#315f3a");
+  window.VergerNative.openChat(token, org.id, currentAssociationColor());
 }
 for (const item of navItems) {
   item.addEventListener("click", () => {
@@ -1363,7 +1531,29 @@ document.addEventListener("change", (event) => {
   if (target.matches?.("[data-assignment-kind]") && target.value) updateParticipants(target.dataset.assignmentKind, target.dataset.assignmentId, target.value, true);
 });
 
+function selectMoreTab(id) {
+  moreTab = id;
+  render();
+  document.getElementById("modules-tab-" + id)?.focus();
+}
+
+document.addEventListener("keydown", event => {
+  const tab = event.target.closest?.("[data-more-tab]");
+  if (!tab || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const tabs = [...tab.parentElement.querySelectorAll("[data-more-tab]")];
+  const index = tabs.indexOf(tab);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+    : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  selectMoreTab(tabs[next].dataset.moreTab);
+});
+
 document.addEventListener("click", (event) => {
+  const tab = event.target.closest?.("[data-more-tab]");
+  if (tab) {
+    selectMoreTab(tab.dataset.moreTab);
+    return;
+  }
   const external = event.target.closest?.('a[target="_blank"][href]');
   if (external && typeof window.VergerNative?.openExternal === "function") {
     event.preventDefault();
@@ -1447,7 +1637,13 @@ document.addEventListener("click", (event) => {
     if (["dashboard","admin","members"].includes(currentView)) checkAssociationAccounts();
     if (currentView === "settings") void refreshMessagingMembers().catch(error=>showToast(authorityMessage(error),true));
     render();
-    document.getElementById("content")?.focus({ preventScroll: true });
+    const focusTarget = button.dataset.focus && document.getElementById(button.dataset.focus);
+    if (focusTarget) focusTarget.focus();
+    else document.getElementById("content")?.focus({ preventScroll: true });
+    return;
+  }
+  if (action === "android-notification-settings" && activityAlerts()) {
+    window.VergerNative?.openNotificationSettings?.(button.dataset.category === "messages" ? "messages" : "activity");
     return;
   }
   if (action === "refresh-accounts") { void refreshAssociationAccounts(); return; }
@@ -1517,7 +1713,7 @@ window.addEventListener("online", () => {
 });
 window.addEventListener("online", updateConnectionState);
 window.addEventListener("offline", updateConnectionState);
-window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", render);
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => renderAssociationPalette());
 
 handle.on("change", render);
 render();

@@ -113,6 +113,12 @@ export function resendInvitation({ email, role, memberId }) {
 
 export function listAssociationAccounts() { return request("/accounts"); }
 export function getOrganizationMemberCount() { return request("/organization/member-count"); }
+
+export function getOrganizationTheme() { return request("/organization/theme"); }
+
+export function updateOrganizationTheme(themeColor) {
+  return request("/organization/theme", { method: "PATCH", body: { themeColor } });
+}
 export function deleteAssociationAccount(id, confirmEmail) {
   return request("/accounts/"+encodeURIComponent(id), {method:"DELETE",body:{confirmEmail}});
 }

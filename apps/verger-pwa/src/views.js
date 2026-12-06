@@ -4,6 +4,7 @@ import { meetingCard } from "./meetings.js";
 import { renderIdeas, renderResources, renderAttendance, renderVolunteers } from "./community.js";
 import { MODULES, DEFAULT_MODULES } from "./setup.js";
 import { rememberSessionField } from "./role-entry.js";
+import { DEFAULT_ASSOCIATION_COLOR, normalizeAssociationColor } from "./theme-palette.js";
 
 export function renderView(name, state, context) {
   const renderers = { dashboard, members, welcome, meetings, decisions, actions, events, volunteers, help, ideas: renderIdeas, resources: renderResources, consultations, chat, more, admin, settings, profile };
@@ -35,9 +36,9 @@ function members(state, context) {
   const list = activeRecords(state.members);
   const archived = archivedRecords(state.members);
   return `${heading("Membres", "Retrouvez les comptes de l’association et gérez les fiches locales.")}
+    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer l’invitation</button></form>${invitationNotice(context.authority?.memberInvitation)}</article>
     ${accountDirectory(state, context)}
-    <div class="grid-2"><article class="card"><h2>Fiches d’adhérents sur cet appareil</h2>${list.length ? `<div class="stack">${list.map((m) => `<article class="subcard"><form data-form="member-edit" data-id="${e(m.id)}" class="form"><label>Nom<input name="name" required maxlength="120" value="${e(m.name)}"></label><label>Rôle dans la fiche<select name="role">${memberRoleOptions(m.role || "Membre")}</select></label><p class="muted">Ce rôle dans la fiche ne modifie pas les droits de connexion déjà attribués.</p><label>Contact facultatif<input name="contact" maxlength="180" value="${e(m.contact || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="members" data-id="${e(m.id)}" data-archived="true">Archiver</button></div></form>${/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(m.contact || "").trim()) ? `<form data-form="member-resend" data-id="${e(m.id)}" class="form"><button type="submit" class="secondary">Renvoyer l’invitation à ${e(m.contact)}</button></form>` : '<p class="muted">Enregistrez une adresse e-mail valide pour pouvoir renvoyer l’invitation.</p>'}</article>`).join("")}</div>` : empty("Aucun membre.")}${archivedList("Membres archivés", archived, "members", (m) => m.name)}</article>
-    <article class="card"><h2>Ajouter un membre</h2><form data-form="member" class="form"><label>Nom<input name="name" required maxlength="120"></label><label>Rôle<select name="role">${Object.entries(accountRoleLabels).map(([role,label]) => `<option value="${e(role)}"${role === "member" ? " selected" : ""}>${e(label)}</option>`).join("")}</select></label><label>Adresse e-mail<input name="email" type="email" autocomplete="email" required maxlength="180"></label><button>Ajouter et envoyer l’invitation</button></form>${invitationNotice(context.authority?.memberInvitation)}</article></div>`;
+    <div class="grid-2"><article class="card"><h2>Fiches d’adhérents sur cet appareil</h2>${list.length ? `<div class="stack">${list.map((m) => `<article class="subcard"><form data-form="member-edit" data-id="${e(m.id)}" class="form"><label>Nom<input name="name" required maxlength="120" value="${e(m.name)}"></label><label>Rôle dans la fiche<select name="role">${memberRoleOptions(m.role || "Membre")}</select></label><p class="muted">Ce rôle dans la fiche ne modifie pas les droits de connexion déjà attribués.</p><label>Contact facultatif<input name="contact" maxlength="180" value="${e(m.contact || "")}"></label><div class="button-row"><button>Enregistrer</button><button type="button" class="secondary" data-action="archive-item" data-collection="members" data-id="${e(m.id)}" data-archived="true">Archiver</button></div></form>${/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(m.contact || "").trim()) ? `<form data-form="member-resend" data-id="${e(m.id)}" class="form"><button type="submit" class="secondary">Renvoyer l’invitation à ${e(m.contact)}</button></form>` : '<p class="muted">Enregistrez une adresse e-mail valide pour pouvoir renvoyer l’invitation.</p>'}</article>`).join("")}</div>` : empty("Aucun membre.")}${archivedList("Membres archivés", archived, "members", (m) => m.name)}</article></div>`;
 }
 
 function welcome(state) {
@@ -297,11 +298,22 @@ function formatDateTime(value) {
 
 function more(state, context) {
   const enabled = state.organization?.modules || DEFAULT_MODULES;
-  const available = MODULES.filter(([id]) => enabled.includes(id) && !["members","welcome"].includes(id));
-  const isAdmin = context.authority?.account?.role === "administrator" && context.authority.account.organizationId === state.organization?.id;
-  return `${heading("Tous les modules", "Naviguez sans faire défiler une longue barre horizontale.")}
-    <div class="module-grid">${available.map(([id,title]) => `<article class="card"><h2>${e(title)}</h2><button type="button" data-action="open-view" data-view="${e(id)}">Ouvrir</button></article>`).join("")}
-    ${isAdmin ? '<article class="card"><h2>Administration</h2><button type="button" data-action="open-view" data-view="admin">Gérer l’association</button></article>' : ""}${context.authority?.account ? '<article class="card"><h2>Mon profil</h2><button type="button" data-action="open-view" data-view="profile">Ouvrir mon profil</button></article>' : ""}</div>`;
+  const account = context.authority?.account;
+  const isAdmin = account?.role === "administrator" && account.organizationId === state.organization?.id;
+  const labels = new Map(MODULES);
+  const available = modules => modules.filter(id => enabled.includes(id)).map(id => [id, labels.get(id)]);
+  const tabs = [
+    { id:"admin", label:"Administration", links:isAdmin ? [["admin", "Demandes d’accès"], ["members", "Membres et invitations"], ["settings", "Réglages de l’association"], ["welcome", "Accueil des nouveaux"]] : [] },
+    { id:"organization", label:"Organisation", links:available(["meetings", "decisions", "actions", "consultations"]) },
+    { id:"community", label:"Vie associative", links:available(["events", "volunteers", "help", "ideas", "resources", "chat"]) },
+    { id:"account", label:"Mon compte", links:account ? [["profile", "Mon profil"], ["profile", "Notifications", "profile-notifications"]] : [] },
+  ].filter(tab => tab.links.length);
+  const active = tabs.find(tab => tab.id === context.moreTab) ?? tabs[0];
+  return `${heading("Tous les modules", "", state.organization?.name)}
+    ${active ? `<div class="module-tabs" role="tablist" aria-label="Catégories de modules">${tabs.map(tab =>
+      `<button role="tab" class="secondary" type="button" id="modules-tab-${tab.id}" aria-controls="modules-panel-${tab.id}" aria-selected="${tab === active}" tabindex="${tab === active ? 0 : -1}" data-more-tab="${tab.id}">${e(tab.label)}</button>`).join("")}</div>
+    ${tabs.map(tab => `<div role="tabpanel" class="module-tab-panel" id="modules-panel-${tab.id}" aria-labelledby="modules-tab-${tab.id}"${tab === active ? "" : " hidden"}>
+      ${tab.links.map(([id,label,focus]) => `<button class="module-link secondary" type="button" data-action="open-view" data-view="${e(id)}"${focus ? ` data-focus="${e(focus)}"` : ""}>${e(label)}</button>`).join("")}</div>`).join("")}` : empty("Aucun module disponible.")}`;
 }
 
 function admin(state, context) {
@@ -312,46 +324,53 @@ function admin(state, context) {
   }
   const requests = context.authority?.accessRequests || [];
   const approval = context.authority?.accessApproval;
-  return `${heading("Administration", "Les paramètres et la gestion des adhérents sont réservés aux responsables.")}
-    <div class="module-grid">
-      <article class="card"><h2>Membres</h2><p>Comptes inscrits, droits de connexion et fiches des adhérents.</p><button type="button" data-action="open-view" data-view="members">Gérer les membres</button></article>
-      <article class="card"><h2>Accueil des nouveaux</h2><p>Suivre l’intégration des membres.</p><button type="button" data-action="open-view" data-view="welcome">Voir les suivis</button></article>
-      <article class="card"><h2>Paramètres</h2><p>Modules, couleurs, sauvegarde et serveur.</p><button type="button" data-action="open-view" data-view="settings">Ouvrir les réglages</button></article>
-    </div>
-    ${accountDirectory(state, context)}
-    ${messagingRegistryCard(context)}
-    ${context.authority?.organization?.joinCode ? `<article class="card"><h2>Code de l’association</h2><p>Transmettez ce code fixe aux personnes qui souhaitent demander un accès.</p><div class="button-row"><code>${e(context.authority.organization.joinCode)}</code><button class="secondary" type="button" data-action="copy-association-code">Copier le code</button></div></article>` : ""}
-    <article class="card"><h2>Demandes d’accès${requests.length ? ` (${requests.length})` : ""}</h2>
+  return `${heading("Administration", "")}
+    <article class="card" id="admin-access-requests" tabindex="-1"><h2>Demandes d’accès${requests.length ? ` (${requests.length})` : ""}</h2>
       <p class="muted">Seule la présidence peut les valider. L’adresse e-mail déclarée par la personne n’est pas vérifiée automatiquement.</p>
       <button type="button" class="secondary" data-action="refresh-access-requests">Actualiser les demandes</button>
       ${context.authority?.accessError ? `<p role="alert" class="warning">${e(context.authority.accessError)}</p>` : ""}
       ${invitationNotice(approval)}
       ${requests.length ? `<div class="stack">${requests.map(req=>`<div class="subcard"><p><strong>${e(req.email)}</strong> — ${e(accountRoleLabels[req.role] || req.role)}</p>${req.accountState === "activation" ? '<p>Compte existant à activer. Les droits actuels sont conservés.</p>' : req.accountState === "active" ? '<p>Compte déjà activé : renvoyer les consignes de connexion sans modifier ses droits.</p>' : req.accountState === "disabled" ? '<p>Compte désactivé : accès non rétabli automatiquement.</p>' : ""}${req.existingRole ? `<p>Rôle actuel : ${e(accountRoleLabels[req.existingRole] || req.existingRole)}</p>` : ""}${req.message ? `<p>${e(req.message)}</p>` : ""}<div class="button-row"><form data-form="access-approve"><input type="hidden" name="requestId" value="${e(req.id)}"><button${req.accountState === "disabled" ? " disabled" : ""}>${req.accountState === "activation" ? "Renvoyer le code d’activation" : req.accountState === "active" ? "Renvoyer les consignes" : req.role === "administrator" ? "Accorder les droits de présidence" : "Approuver"}</button></form><form data-form="access-reject"><input type="hidden" name="requestId" value="${e(req.id)}"><button class="secondary">Refuser</button></form></div></div>`).join("")}</div>` : '<p>Aucune demande en attente.</p>'}
     </article>
-    <p class="warning">Les comptes et consultations sont gérés par le serveur. Les données de gestion restent sur cet appareil sans synchronisation configurée.</p>`;
+    <div class="module-grid">
+      <article class="card"><h2>Membres et invitations</h2><p>Invitez des membres, gérez les comptes et leurs droits.</p><button type="button" data-action="open-view" data-view="members">Gérer les membres</button></article>
+      <article class="card"><h2>Réglages de l’association</h2><p>Couleur commune, logo, modules et sauvegardes.</p><button type="button" data-action="open-view" data-view="settings">Ouvrir les réglages</button></article>
+      <article class="card"><h2>Accueil des nouveaux</h2><p>Suivez l’intégration des membres.</p><button type="button" data-action="open-view" data-view="welcome">Voir les suivis</button></article>
+    </div>
+    ${context.authority?.organization?.joinCode ? `<article class="card"><h2>Code de l’association</h2><p>Transmettez ce code fixe aux personnes qui souhaitent demander un accès.</p><div class="button-row"><code>${e(context.authority.organization.joinCode)}</code><button class="secondary" type="button" data-action="copy-association-code">Copier le code</button></div></article>` : ""}
+    ${messagingRegistryCard(context)}`;
 }
 
 function settings(state, context) {
-  return `${heading("Réglages", "L’application reste utilisable sans serveur. La synchro distante est facultative.")}
+  const legacyColor = normalizeAssociationColor(state.organization.themeColor);
+  const selectedColor = context.themeColor ?? legacyColor ?? DEFAULT_ASSOCIATION_COLOR;
+  return `${heading("Réglages de l’association", "")}
     <div class="grid-2">
-      ${messagingSettings(context)}
+      <article class="card"><h2>Couleur de l’interface</h2>
+        <form data-form="association-theme" class="form">
+          <label>Couleur principale <input name="themeColor" type="color" value="${e(selectedColor)}" aria-describedby="association-theme-help"></label>
+          <p id="association-theme-help" class="muted">Cette couleur s’applique à tous les comptes de l’association. Chaque personne garde le choix du mode d’accessibilité.</p>
+          ${!context.themeColor && legacyColor && legacyColor !== DEFAULT_ASSOCIATION_COLOR ? '<p class="muted">La couleur de cet appareil est présélectionnée. Enregistrez-la pour l’appliquer à toute l’association.</p>' : ""}
+          <button type="submit">Appliquer à toute l’association</button>
+        </form>
+      </article>
       <article class="card"><h2>Association</h2><form data-form="organization" class="form"><label>Nom<input name="name" required maxlength="180" value="${e(state.organization.name || "")}"></label><label>Description<textarea name="description" maxlength="1000" rows="3">${e(state.organization.description || "")}</textarea></label><button>Enregistrer</button></form></article>
-      <article class="card"><h2>Personnalisation</h2><form data-form="modules" class="form">
-        <label>Couleur principale (nuances automatiques)<input name="themeColor" type="color" value="${e(state.organization.themeColor || "#315f3a")}"></label>
+      <article class="card"><h2>Logo et modules</h2><form data-form="modules" class="form">
         <label>Logo (PNG, JPEG ou WebP)<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
         ${/^data:image\/webp;base64,/.test(state.organization.logoDataUrl || "") ? `<img class="setup-logo-preview" src="${e(state.organization.logoDataUrl)}" alt="Logo actuel"><label class="module-choice"><input name="removeLogo" type="checkbox">Retirer le logo actuel</label>` : ""}
         <fieldset class="setup-modules"><legend>Modules activés</legend>${MODULES.map(([id,title]) => `<label class="module-choice"><input type="checkbox" name="module" value="${e(id)}" ${(state.organization.modules || DEFAULT_MODULES).includes(id) ? "checked" : ""}><span>${e(title)}</span></label>`).join("")}</fieldset>
         <button>Enregistrer</button></form>
         <p class="muted">Domaine : <strong>${e(state.organization.domain || "Non vérifié")}</strong></p></article>
-      <article class="card"><h2>Sauvegarde et partage</h2><p>Le lien contient l’identifiant du document Automerge. Traite-le comme un lien privé.</p><p class="muted">Importer une sauvegarde ouvre un <strong>nouvel espace</strong> et ne remplace pas silencieusement le document courant. L’export JSON contient l’état métier, pas l’historique CRDT Automerge.</p><div class="button-row"><button type="button" data-action="copy-link">Copier le lien du document</button><button type="button" class="secondary" data-action="export">Exporter JSON</button><button type="button" class="secondary" data-action="import">Importer</button><input id="import-file" type="file" accept="application/json,.json" hidden></div></article>
-      <article class="card"><h2>Serveur Verger</h2><form data-form="sync" class="form">
+      <article class="card"><h2>Sauvegarde et partage</h2><p>Partagez le lien uniquement avec les personnes qui doivent accéder à cet espace. La sauvegarde contient une copie des données de gestion présentes sur cet appareil.</p><p>Importer une sauvegarde l’ouvre dans un nouvel espace. Vos données actuelles sont conservées.</p><div class="button-row"><button type="button" data-action="copy-link">Copier le lien privé</button><button type="button" class="secondary" data-action="export">Télécharger une sauvegarde</button><button type="button" class="secondary" data-action="import">Importer une sauvegarde</button><input id="import-file" type="file" accept="application/json,.json" hidden></div></article>
+      ${messagingSettings(context)}
+      <details class="card"><summary>Réglages avancés du serveur</summary><form data-form="sync" class="form">
         <label>API comptes et consultations<input name="apiUrl" type="text" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://verger.exemple.fr/api/v1" value="${e(context.apiUrl)}"></label>
         <label>Synchronisation WebSocket<input name="url" type="url" placeholder="wss://verger.exemple.fr/sync" value="${e(context.syncUrl)}"></label>
         <label>Jeton Sync<input name="token" type="password" autocomplete="off" value="${e(context.syncToken)}"></label>
         <label>URL publique du Verger <span class="muted">(pour partager des résultats)</span><input name="publicWebUrl" type="url" placeholder="https://verger.exemple.fr/" value="${e(context.publicWebUrl)}"></label>
         <button>Enregistrer le serveur</button>
-      </form><p class="warning">La synchronisation est facultative. Elle doit être configurée par la personne qui héberge le serveur.</p></article>
-      <article class="card"><h2>État technique</h2><dl class="tech"><dt>Plateforme</dt><dd>${context.nativePlatform ? `Application ${e(context.platformName)}` : "Web / PWA"}</dd><dt>Document</dt><dd><code>${e(context.docUrl)}</code></dd><dt>Stockage</dt><dd>IndexedDB local</dd><dt>Conflits</dt><dd>Automerge CRDT</dd><dt>API</dt><dd>${context.apiUrl ? e(context.apiUrl) : "Non configurée"}</dd><dt>Réseau</dt><dd>${context.syncUrl ? "Local + WebSocket" : "Local uniquement"}</dd></dl></article>
+      </form><p class="warning">Ces réglages sont destinés à la personne qui héberge le serveur.</p>
+      <h2>État technique</h2><dl class="tech"><dt>Plateforme</dt><dd>${context.nativePlatform ? `Application ${e(context.platformName)}` : "Web / PWA"}</dd><dt>Document</dt><dd><code>${e(context.docUrl)}</code></dd><dt>Stockage</dt><dd>IndexedDB local</dd><dt>Conflits</dt><dd>Automerge CRDT</dd><dt>API</dt><dd>${context.apiUrl ? e(context.apiUrl) : "Non configurée"}</dd><dt>Réseau</dt><dd>${context.syncUrl ? "Local + WebSocket" : "Local uniquement"}</dd></dl></details>
     </div>`;
 }
 function messagingSettings(context) {
@@ -442,7 +461,7 @@ function accountDirectory(state, context) {
       ${member.id !== account.id ? `<details><summary>Supprimer le compte</summary><form class="form" data-form="account-delete" data-id="${e(member.id)}"><p>Les sessions et codes seront supprimés. L’adresse sera réutilisable. Les fiches locales, consultations et discussion commune sont conservées. Si la personne a rejoint la discussion, retirez-la aussi du groupe pour révoquer cet accès.</p><label>Confirmez l’adresse e-mail<input name="confirmEmail" type="email" autocomplete="off" required placeholder="${e(member.email)}"></label><button class="secondary danger">Supprimer définitivement le compte</button></form></details>` : ""}</div>`;
   }).join("") : "";
   const pending = invitations.length ? `<h3>Invitations en attente d’activation (${invitations.length})</h3><div class="stack">${invitations.map(inv=>`<div class="subcard"><p><strong>${e(inv.email)}</strong> · ${e(accountRoleLabels[inv.role] || inv.role)}</p><p>Invitation en attente</p><form data-form="account-invitation-resend" data-id="${e(inv.id)}"><button class="secondary">Renvoyer l’invitation</button></form><details><summary>Annuler l’invitation</summary><form class="form" data-form="account-invitation-delete" data-id="${e(inv.id)}"><label>Confirmez l’adresse e-mail<input name="confirmEmail" type="email" autocomplete="off" required placeholder="${e(inv.email)}"></label><button class="secondary danger">Annuler définitivement l’invitation</button></form></details></div>`).join("")}</div>` : "";
-  return `<article class="card"><h2>Comptes de l’association${Array.isArray(accounts) ? ` (${accounts.length})` : ""}</h2><p>Liste partagée des comptes réellement enregistrés, y compris les comptes sans fiche locale. Vous pouvez modifier les droits ou supprimer un compte pour réutiliser son adresse e-mail. Les fiches locales sont conservées.</p><button class="secondary" type="button" data-action="refresh-accounts">Actualiser les comptes</button>
+  return `<article class="card"><h2>Comptes de l’association${Array.isArray(accounts) ? ` (${accounts.length})` : ""}</h2><p>Gérez ici les accès à l’association. Les fiches d’adhérents se trouvent sous la liste.</p><button class="secondary" type="button" data-action="refresh-accounts">Actualiser les comptes</button>
     ${status ? `<p class="warning" role="alert">${e(status)}</p>` : ""}${invitationNotice(context.authority?.directoryInvitation)}
     ${Array.isArray(accounts) ? (accounts.length ? `<div class="stack">${cards}</div>` : '<p>Aucun compte enregistré.</p>') : '<p class="muted">Le registre du serveur est en cours de chargement. Si nécessaire, utilisez Actualiser les comptes.</p>'}${pending}</article>`;
 }
@@ -463,10 +482,10 @@ function accessNotice(context) {
   if (context.authority?.account?.role !== "administrator") return "";
   const count = context.authority?.accessRequests?.length;
   if (!count) return "";
-  return `<article class="card"><p>${count} demande${count === 1 ? "" : "s"} d’accès en attente.</p><button type="button" data-action="open-view" data-view="admin">Voir les demandes</button></article>`;
+  return `<article class="card"><p>${count} demande${count === 1 ? "" : "s"} d’accès en attente.</p><button type="button" data-action="open-view" data-view="admin" data-focus="admin-access-requests">Voir les demandes</button></article>`;
 }
 
-function profile(_state, { authority }) {
+function profile(_state, { authority, activity, embeddedSimplex, canOpenAndroidNotifications }) {
   const account = authority.account;
   if (!account) return "";
   return `${heading("Mon profil", "Personnalisez votre espace et vos identifiants.")}
@@ -479,5 +498,19 @@ function profile(_state, { authority }) {
       </form>
       ${authority.error ? `<p role="alert" class="warning">${e(authority.error)}</p>` : ""}
       <button type="button" class="secondary" data-action="account-logout">Se déconnecter / changer d’association</button>
-    </article>`;
+    </article>
+    ${activity ? `<article class="card" id="profile-notifications" tabindex="-1">
+      <h2>Notifications</h2>
+      <p class="muted">Les nouvelles consultations et les demandes d’accès sont vérifiées quand Verger est ouvert ou au prochain retour dans l’application.</p>
+      <form class="form" data-form="activity-preferences">
+        <label class="module-choice"><input type="checkbox" name="consultations"${activity.consultations.enabled ? " checked" : ""}> Nouvelles consultations</label>
+        ${account.role === "administrator" ? `<label class="module-choice"><input type="checkbox" name="accessRequests"${activity.accessRequests.enabled ? " checked" : ""}> Nouvelles demandes d’accès</label>` : ""}
+        <button>Enregistrer mes préférences</button>
+      </form>
+      <div class="button-row">
+        ${(_state.organization?.modules || DEFAULT_MODULES).includes("consultations") ? '<button class="secondary" type="button" data-action="open-view" data-view="consultations">Voir les consultations <span id="consultation-alert-count"></span></button>' : ""}
+        ${account.role === "administrator" ? '<button class="secondary" type="button" data-action="open-view" data-view="admin" data-focus="admin-access-requests">Voir les demandes <span id="access-alert-count"></span></button>' : ""}
+      </div>
+      ${canOpenAndroidNotifications ? '<div class="button-row"><button type="button" class="secondary" data-action="android-notification-settings" data-category="activity">Autoriser les notifications dans Android</button><button type="button" class="secondary" data-action="android-notification-settings" data-category="messages">Notifications de nouveaux messages</button></div>' : embeddedSimplex ? '<p class="muted">Pour les nouveaux messages, activez les notifications de Verger Associations dans les réglages Android.</p>' : ""}
+    </article>` : ""}`;
 }
