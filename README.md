@@ -4,9 +4,9 @@ Suite libre, sobre et **local-first** d’outils numériques destinés aux assoc
 
 ## 📲 Télécharger l’application Android
 
-**[Télécharger directement l’APK — Verger Associations 0.4.15](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.15/verger-associations.apk)**
+**[Télécharger directement l’APK — Verger Associations 0.4.18](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.18/verger-associations.apk)**
 
-[Notes de version et sources](https://github.com/jasmin-abernathy/verger-associations/releases/tag/v0.4.15) · [Toutes les versions](https://github.com/jasmin-abernathy/verger-associations/releases) · [Somme de contrôle SHA-256](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.15/SHA256SUMS.txt)
+[Notes de version et sources](https://github.com/jasmin-abernathy/verger-associations/releases/tag/v0.4.18) · [Toutes les versions](https://github.com/jasmin-abernathy/verger-associations/releases) · [Somme de contrôle SHA-256](https://github.com/jasmin-abernathy/verger-associations/releases/download/v0.4.18/SHA256SUMS.txt)
 
 [Téléchargement de la dernière APK publiée (lien permanent)](https://verger.lepotager.org/verger-download.php).
 
