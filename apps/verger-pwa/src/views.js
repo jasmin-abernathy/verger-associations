@@ -545,5 +545,6 @@ function profile(_state, { authority, activity, embeddedSimplex, canOpenAndroidN
         ${account.role === "administrator" ? '<button class="secondary" type="button" data-action="open-view" data-view="admin" data-focus="admin-access-requests">Voir les demandes <span id="access-alert-count"></span></button>' : ""}
       </div>
       ${canOpenAndroidNotifications ? '<div class="button-row"><button type="button" class="secondary" data-action="android-notification-settings" data-category="activity">Autoriser les notifications dans Android</button><button type="button" class="secondary" data-action="android-notification-settings" data-category="messages">Notifications de nouveaux messages</button></div>' : embeddedSimplex ? '<p class="muted">Pour les nouveaux messages, activez les notifications de Verger Associations dans les réglages Android.</p>' : ""}
-    </article>` : ""}`;
+    </article>` : ""}
+    <article class="card"><h2>Soutenir le développement</h2><p>Si l’application vous est utile, vous pouvez soutenir son développement avec une contribution libre et facultative.</p><p><a href="https://revolut.me/jasumino">☕ Offrir un café au développeur</a></p></article>`;
 }
