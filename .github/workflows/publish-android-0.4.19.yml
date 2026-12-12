@@ -1,0 +1,118 @@
+name: Publish Verger 0.4.19 after verified build
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-android-0.4.19.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: verger-android-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_REPO: ${{ github.repository }}
+      SOURCE_REPO: jasmin-abernathy/simplex-chat
+      RUN_ID: '49005720542'
+      NATIVE_SHA: 5d127a965b89c60367d393ac4c4a795bacb31e8b
+      WEB_SHA: a75dcc52b321d458b0097d0e9325238d6ed91fe8
+      VERSION_NAME: '0.4.19'
+      VERSION_CODE: '21'
+      CERT_SHA256: 576bade0855679ecde0324ef0073ea5428ea9910e6e3cdb999ff030f07fec0ec
+    steps:
+      - name: Confirm repository, source build and artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_REPO" = jasmin-abernathy/verger-associations
+          for attempt in $(seq 1 270); do
+            run=$(gh api "repos/$SOURCE_REPO/actions/runs/$RUN_ID")
+            jq -e --arg sha "$NATIVE_SHA" '.head_sha == $sha' <<< "$run" >/dev/null
+            if [[ $(jq -r .status <<< "$run") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+              break
+            fi
+            sleep 30
+          done
+          jq -e '.status == "completed" and .conclusion == "success"' <<< "$run" >/dev/null
+          artifact=$(gh api "repos/$SOURCE_REPO/actions/runs/$RUN_ID/artifacts" | jq -ce '[.artifacts[] | select(.name == "verger-associations-android" and .expired == false)] | if length == 1 then .[0] else error("Expected one unexpired APK artifact") end')
+          ARTIFACT_ID=$(jq -er .id <<< "$artifact")
+          ARTIFACT_SHA256=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:"; "")' <<< "$artifact")
+          gh api "repos/$SOURCE_REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg digest "sha256:$ARTIFACT_SHA256" --argjson run "$RUN_ID" '.expired == false and .name == "verger-associations-android" and .digest == $digest and .workflow_run.id == $run' >/dev/null
+          gh api "repos/$TARGET_REPO/commits/$WEB_SHA" --jq .sha | grep -Fx "$WEB_SHA"
+          curl --fail --silent --show-error --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts/$ARTIFACT_ID/zip" -o artifact.zip
+          printf '%s  artifact.zip\n' "$ARTIFACT_SHA256" | sha256sum --check
+          test "$(unzip -Z1 artifact.zip)" = verger-associations.apk
+          unzip -p artifact.zip verger-associations.apk > verger-associations.apk
+      - name: Reverify Android signature, identity and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+          "$tools/apksigner" verify --verbose --print-certs verger-associations.apk > cert.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_SHA256" cert.txt
+          "$tools/aapt" dump badging verger-associations.apk > badging.txt
+          grep -F "package: name='chat.simplex.app.verger' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" badging.txt
+          if grep -F 'application-debuggable' badging.txt; then exit 1; fi
+          sha256sum verger-associations.apk > SHA256SUMS.txt
+      - name: Create immutable pilot release with verified assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION_NAME"
+          if gh release view "$tag" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace published assets.'
+            gh release view "$tag" --repo "$TARGET_REPO" --json isDraft,assets | jq -e '.isDraft == false and ([.assets[].name] | index("verger-associations.apk") != null and index("SHA256SUMS.txt") != null)' >/dev/null
+            exit 0
+          fi
+          cat > notes.md <<'EOF'
+          Version pilote Android 0.4.19 (ARM64). Compilation et contrôles automatiques réussis.
+
+          - Ajout du lien « Offrir un café au développeur » dans Mon profil, accessible à tous les membres.
+          - Contribution libre et facultative via Revolut, ouverte dans le navigateur externe.
+          - Recette sur deux appareils encore nécessaire.
+
+          Installez le fichier APK par-dessus une installation Verger existante, sans désinstaller l’application. La compatibilité avec les versions installées dépend de la signature et de l’identifiant du paquet, vérifiés lors de la compilation. Cette version nécessite une API serveur compatible pour les nouvelles fonctionnalités ; elle n’est pas une version stable.
+
+          Sources libres AGPL-3.0 :
+          - [Client et serveur Verger au commit exact](https://github.com/jasmin-abernathy/verger-associations/tree/a75dcc52b321d458b0097d0e9325238d6ed91fe8)
+          - [Code Android/SimpleX au commit exact](https://github.com/jasmin-abernathy/simplex-chat/tree/5d127a965b89c60367d393ac4c4a795bacb31e8b)
+          - [Compilation et signature](https://github.com/jasmin-abernathy/simplex-chat/actions/runs/49005720542)
+
+          Le fichier SHA256SUMS.txt permet de contrôler l’intégrité du téléchargement.
+          EOF
+          gh release create "$tag" verger-associations.apk SHA256SUMS.txt --repo "$TARGET_REPO" --target "$WEB_SHA" --title "Verger Associations $VERSION_NAME — version pilote" --notes-file notes.md --draft --prerelease
+          gh release edit "$tag" --repo "$TARGET_REPO" --draft=false --prerelease
+      - name: Update README after verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION_NAME" --repo "$TARGET_REPO" --json isDraft,assets | jq -e '.isDraft == false and ([.assets[].name] | index("verger-associations.apk") != null and index("SHA256SUMS.txt") != null)' >/dev/null
+          gh api "repos/$TARGET_REPO/contents/README.md" > readme.json
+          python3 - <<'PY'
+          import json, base64, re, os
+          obj = json.load(open("readme.json"))
+          text = base64.b64decode(obj["content"]).decode()
+          version = os.environ["VERSION_NAME"]
+          # Update only download header, and never downgrade from a newer release.
+          head, sep, body = text.partition("## Positionnement")
+          match = re.search(r"Verger Associations (\d+\.\d+\.\d+)", head)
+          if match and tuple(map(int, match.group(1).split("."))) > tuple(map(int, version.split("."))):
+              exit(0)
+          updated = re.sub(r"Verger Associations \d+\.\d+\.\d+", "Verger Associations " + version, head)
+          updated = re.sub(r"(/releases/(?:download|tag)/v)\d+\.\d+\.\d+", lambda m: m.group(1) + version, updated)
+          updated = updated + sep + body
+          if updated != text:
+              json.dump({"message": "Update verified Android download to " + version, "sha": obj["sha"], "content": base64.b64encode(updated.encode()).decode()}, open("readme-update.json", "w"))
+          PY
+          if [[ -f readme-update.json ]]; then
+            gh api --method PUT "repos/$TARGET_REPO/contents/README.md" --input readme-update.json >/dev/null
+          fi
