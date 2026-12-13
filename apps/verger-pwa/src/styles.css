@@ -332,3 +332,10 @@ button.module-link.secondary {
   height: 1.1em;
   flex: none;
 }
+
+
+/* Language is an individual device preference, available before signing in. */
+.language-setting { display: inline-flex; align-items: center; gap: .35rem; font-size: .85rem; }
+.language-setting select { width: auto; max-width: 10rem; min-height: 44px; padding: .3rem .5rem; }
+html[data-public-poll="true"] .topbar-actions { display: flex; }
+html[data-public-poll="true"] .topbar-actions > :not(.language-setting) { display: none !important; }

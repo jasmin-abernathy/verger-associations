@@ -124,7 +124,7 @@ export function migrateAuthorityDatabase(db) {
   const columns = db.prepare("PRAGMA table_info(organizations)").all().map(row => row.name);
   for (const [name, type] of [
     ["domain", "TEXT"], ["domain_verified_at", "TEXT"],
-    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"]
+    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"], ["registry_identifier", "TEXT"], ["registry_name", "TEXT"], ["registry_siren", "TEXT"], ["registry_verified_at", "TEXT"]
   ]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE organizations ADD COLUMN ${name} ${type}`);
   }
@@ -215,3 +215,4 @@ export function transaction(db, callback) {
     throw error;
   }
 }
+

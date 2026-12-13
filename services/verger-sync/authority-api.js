@@ -1,3 +1,4 @@
+import { registryStatus, verifyAssociationRegistry } from "./association-registry.js";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
 import express from "express";
@@ -46,8 +47,9 @@ function organizationModules(db, organizationId) {
 
 function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
-    theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode FROM organizations WHERE id = ?`).get(account.organizationId);
+    theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode, domain_verified_at AS domainVerifiedAt FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
+  profile.registry = registryStatus(db.prepare("SELECT name, registry_identifier, registry_name, registry_siren, registry_verified_at FROM organizations WHERE id=?").get(account.organizationId));
   profile.memberCount = organizationMemberCount(db, account.organizationId);
   profile.memberDirectoryEnabled = organizationModules(db, account.organizationId).includes(MEMBER_DIRECTORY);
   return profile;
@@ -267,6 +269,34 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     } catch (error) { next(error); }
   });
 
+  // Optional identification, separate from the existing domain challenge.
+  // A match never establishes legal authority or changes account permissions.
+  app.post("/api/v1/organization/registry", withSession(db), async (request, response, next) => {
+    try {
+      const account = request.account;
+      if (account.role !== "administrator" || account.needsPassword)
+        throw new AuthorityError(403,"forbidden","Modification réservée à la présidence.");
+      if (challengeRateLimited(request,"registry"))
+        throw new AuthorityError(429,"registry_rate_limit","Trop de demandes depuis cette connexion. Réessayez plus tard.");
+      const initial = db.prepare("SELECT name, domain_verified_at FROM organizations WHERE id=?").get(account.organizationId);
+      if (!initial?.domain_verified_at) throw new AuthorityError(409,"domain_not_verified","Vérifiez d’abord le domaine de votre organisation.");
+      if (request.body?.clear === true) {
+        db.prepare("UPDATE organizations SET registry_identifier=NULL, registry_name=NULL, registry_siren=NULL, registry_verified_at=NULL WHERE id=?").run(account.organizationId);
+      } else {
+        const result = await verifyAssociationRegistry(request.body?.identifier, initial.name);
+        // Recheck account permissions, session and name after the network await.
+        const current = accountFromSessionToken(db, request.sessionToken);
+        if (!current || current.id !== account.id || current.role !== "administrator" || current.needsPassword ||
+            current.organizationId !== account.organizationId)
+          throw new AuthorityError(403,"forbidden","Modification réservée à la présidence.");
+        const updated = db.prepare("UPDATE organizations SET registry_identifier=?, registry_name=?, registry_siren=?, registry_verified_at=? WHERE id=? AND name=? AND domain_verified_at IS NOT NULL")
+          .run(result.identifier, result.officialName, result.siren, result.checkedAt, account.organizationId, initial.name);
+        if (updated.changes !== 1) throw new AuthorityError(409,"registry_name_changed","Le nom de l’association a changé. Réessayez.");
+      }
+      response.json({ organization:organizationFor(account) });
+    } catch (error) { next(error); }
+  });
+
   app.patch("/api/v1/organization/profile", withSession(db), (request, response, next) => {
     try {
       if (request.account.role !== "administrator") {
@@ -277,8 +307,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
           typeof description !== "string" || description.trim().length > 1000) {
         return response.status(400).json({ error: "invalid_profile", message: "Renseignez un nom valide et une description de 1 000 caractères maximum." });
       }
-      db.prepare("UPDATE organizations SET name = ?, description = ? WHERE id = ?")
-        .run(name.trim(), description.trim(), request.account.organizationId);
+      db.prepare("UPDATE organizations SET registry_verified_at = CASE WHEN name = ? THEN registry_verified_at ELSE NULL END, name = ?, description = ? WHERE id = ?")
+        .run(name.trim(), name.trim(), description.trim(), request.account.organizationId);
       response.json({ organization: organizationFor(request.account) });
     } catch (error) { next(error); }
   });
@@ -801,3 +831,4 @@ function normalizedOrigin(value) {
   try { return new URL(String(value)).origin; }
   catch { return ""; }
 }
+

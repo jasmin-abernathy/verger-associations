@@ -1,3 +1,4 @@
+import { t, html, txt, localizeMarkup, getLocale } from "./i18n.js";
 import { getApiBaseUrl } from "./platform.js";
 import { getGovernanceTicket, getSharedGovernance, updateSharedGovernance } from "./consultations-api.js";
 
@@ -17,8 +18,8 @@ export function governancePermissions(role) {
 export function governanceSocketUrl(apiBase, pageUrl) {
   const url = new URL(apiBase, pageUrl);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) throw new Error("Le service partagé nécessite HTTPS.");
-  if (!url.pathname.endsWith("/api/v1") || url.search || url.hash) throw new Error("Adresse du serveur Verger invalide.");
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) throw new Error(t("Le service partagé nécessite HTTPS."));
+  if (!url.pathname.endsWith("/api/v1") || url.search || url.hash) throw new Error(t("Adresse du serveur Verger invalide."));
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = url.pathname.slice(0, -"/api/v1".length) + "/sync";
   return url.href;
@@ -33,7 +34,7 @@ function connectGovernanceHttps({ onState, onDisconnect }) {
   function applySnapshot(snapshot, acknowledged) {
     if (closed || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < (revision ?? 0)) return;
     if (snapshot.revision === revision && !acknowledged) return;
-    if (!snapshot.meetings || !snapshot.actions) throw new Error("Dossier partagé indisponible.");
+    if (!snapshot.meetings || !snapshot.actions) throw new Error(t("Dossier partagé indisponible."));
     revision = snapshot.revision;
     onState(snapshot, acknowledged);
   }
@@ -53,8 +54,8 @@ function connectGovernanceHttps({ onState, onDisconnect }) {
   void poll();
   return {
     async send(command, input, expectedRevision) {
-      if (closed || revision === undefined) throw new Error("Espace partagé hors ligne.");
-      if (sending) throw new Error("Une opération est déjà en cours.");
+      if (closed || revision === undefined) throw new Error(t("Espace partagé hors ligne."));
+      if (sending) throw new Error(t("Une opération est déjà en cours."));
       sending = true;
       try {
         applySnapshot(await updateSharedGovernance(command, input, expectedRevision), true);
@@ -102,12 +103,12 @@ export function connectGovernance({ transport, onState, onDisconnect }) {
           onState(frame, Boolean(ack));
           ack?.resolve();
         }
-        if (frame.type === "error" && pending && frame.requestId === pending.id) failPending(frame.message || "Opération impossible.");
+        if (frame.type === "error" && pending && frame.requestId === pending.id) failPending(frame.message || t("Opération impossible."));
       });
       socket.addEventListener("close", () => {
         if (!closed) {
-          failPending("Connexion interrompue. Vérifiez le dossier avant de réessayer.");
-          onDisconnect("Connexion à l’espace partagé interrompue.");
+          failPending(t("Connexion interrompue. Vérifiez le dossier avant de réessayer."));
+          onDisconnect(t("Connexion à l’espace partagé interrompue."));
         }
       });
     } catch (error) {
@@ -116,14 +117,14 @@ export function connectGovernance({ transport, onState, onDisconnect }) {
   }
 
   function send(command, input, revision) {
-    if (socket?.readyState !== WebSocket.OPEN || closed) return Promise.reject(new Error("Espace partagé hors ligne."));
-    if (pending) return Promise.reject(new Error("Une opération est déjà en cours."));
+    if (socket?.readyState !== WebSocket.OPEN || closed) return Promise.reject(new Error(t("Espace partagé hors ligne.")));
+    if (pending) return Promise.reject(new Error(t("Une opération est déjà en cours.")));
     return new Promise((resolve, reject) => {
       const id = "op-" + (++sequence);
-      const timer = setTimeout(() => failPending("Confirmation non reçue. Actualisez le dossier avant de réessayer."), 12000);
+      const timer = setTimeout(() => failPending(t("Confirmation non reçue. Actualisez le dossier avant de réessayer.")), 12000);
       pending = { id, timer, resolve, reject };
       try { socket.send(JSON.stringify({ command, input, revision, requestId:id })); }
-      catch { failPending("Impossible d’envoyer cette opération."); }
+      catch { failPending(t("Impossible d’envoyer cette opération.")); }
     });
   }
 
@@ -132,8 +133,9 @@ export function connectGovernance({ transport, onState, onDisconnect }) {
     send,
     close() {
       closed = true;
-      failPending("Espace partagé fermé.");
+      failPending(t("Espace partagé fermé."));
       socket?.close();
     },
   };
 }
+

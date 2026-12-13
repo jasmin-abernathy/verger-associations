@@ -1,0 +1,19 @@
+# DRAFT - not a tested fdroiddata recipe. Do not submit before native source build.
+Categories:
+  - Internet
+  - Time
+License: AGPL-3.0-only
+AuthorName: Le Potager du Web
+AuthorWebSite: https://lepotager.org
+SourceCode: https://github.com/jasmin-abernathy/simplex-chat
+IssueTracker: https://github.com/jasmin-abernathy/verger-associations/issues
+AutoName: Verger Associations
+RepoType: git
+Repo: https://github.com/jasmin-abernathy/simplex-chat.git
+AutoUpdateMode: None
+UpdateCheckMode: None
+MaintainerNotes: |-
+  Native core must be rebuilt from sources, not extracted from an earlier APK.
+  PWA sources are in jasmin-abernathy/verger-associations; pin the exact web
+  revision in the Android build recipe. Current package chat.simplex.app.verger.
+  No Builds entry until a F-Droid-style source build and dependency audit pass.

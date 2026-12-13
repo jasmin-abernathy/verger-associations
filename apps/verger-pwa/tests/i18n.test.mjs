@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { getLanguagePreference, resolveLocale, t, html, txt, localizeMarkup, LANGUAGE_KEY } from "../src/i18n.js";
+let selected = "fr";
+Object.defineProperty(globalThis, "localStorage", { configurable:true, value: { getItem: key => key === LANGUAGE_KEY ? selected : null } });
+test("Automatic language and overrides", () => {
+  assert.equal(resolveLocale("auto", ["fr-FR"]), "fr");
+  assert.equal(resolveLocale("auto", ["en-GB"]), "en");
+  assert.equal(resolveLocale("auto", ["es-ES"]), "en");
+  assert.equal(resolveLocale("fr", ["en-US"]), "fr");
+  assert.equal(resolveLocale("en", ["fr-FR"]), "en");
+  assert.equal(getLanguagePreference({getItem:()=> "unknown"}), "auto");
+});
+test("Static labels translate, dynamic user content and technical identifiers do not", () => {
+  selected = "en";
+  assert.equal(t("Accueil"), "Home");
+  assert.equal(html`<button data-action="Accueil" aria-label="Retour">Accueil</button>`, '<button data-action="Accueil" aria-label="Back">Home</button>');
+  assert.equal(html`<p>Accueil</p><p>${"Accueil"}</p>`, "<p>Home</p><p>Accueil</p>");
+  assert.equal(html`<input value="${"Membre"}" placeholder="Nom">`, '<input value="Membre" placeholder="Name">');
+  assert.equal(txt`Responsable : ${"Membre"}`, "Assigned to: Membre");
+  assert.equal(localizeMarkup('<a href="https://example.com/Accueil">Accueil</a>'), '<a href="https://example.com/Accueil">Home</a>');
+  assert.equal(html`<p>${"\uE0000\uE001"}</p>`, "<p>\uE0000\uE001</p>");
+  selected = "fr";
+  assert.equal(html`<p>Accueil</p><p>${"Accueil"}</p>`, "<p>Accueil</p><p>Accueil</p>");
+});
+test("Core role entry and setup render both languages without changing action names", async () => {
+  selected = "en";
+  const {renderRoleEntry}=await import("../src/role-entry.js");
+  const {renderSetupWizard}=await import("../src/setup.js");
+  const role=renderRoleEntry({view:"choices"});
+  assert.match(role,/Welcome to your association/);
+  assert.match(role,/Volunteers/);
+  assert.match(role,/data-role="volunteer"/);
+  const setup=renderSetupWizard({step:0,name:"Accueil",modules:[]});
+  assert.match(setup,/Welcome to Verger Associations/);
+  assert.match(setup,/value="Accueil"/);
+  assert.match(setup,/data-form="setup-identity"/);
+  selected = "fr";
+  assert.match(renderRoleEntry({view:"choices"}),/Bienvenue dans votre association/);
+});

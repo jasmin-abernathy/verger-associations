@@ -1,3 +1,4 @@
+import { t, html, txt, localizeMarkup, getLocale } from "./i18n.js";
 import { getApiBaseUrl, nativePlatform, embeddedSimplex } from "./platform.js";
 import { createRememberedSessionStore, validSessionToken } from "./remembered-session.js";
 
@@ -201,7 +202,7 @@ async function request(path, {
 } = {}) {
   const base = getApiBaseUrl();
   if (!base) {
-    const error = new Error("Configurez l’adresse du serveur Verger dans Réglages.");
+    const error = new Error(t("Configurez l’adresse du serveur Verger dans Réglages."));
     error.status = 0;
     error.code = "server_not_configured";
     throw error;
@@ -213,7 +214,7 @@ async function request(path, {
   if (requestToken) {
     if (base !== nativeSessionBase) {
       await forgetNativeSession(requestToken, true);
-      throw new Error("Serveur modifié : reconnectez-vous.");
+      throw new Error(t("Serveur modifié : reconnectez-vous."));
     }
     headers.Authorization = `Bearer ${requestToken}`;
   }
@@ -235,7 +236,7 @@ async function request(path, {
     if (requestToken && response.status === 401 && nativeSessionToken === requestToken &&
         (path === "/session" || data?.error === "authentication_required"))
       await forgetNativeSession(requestToken, true);
-    const error = new Error(data?.message || `Erreur HTTP ${response.status}`);
+    const error = new Error(data?.message || txt `Erreur HTTP ${response.status}`);
     error.status = response.status;
     error.code = data?.error || "http_error";
     throw error;
@@ -261,4 +262,9 @@ export function updateOrganizationLogo(logoDataUrl, onlyIfMissing = false) {
 
 export function updateAccountProfile(values) {
   return request("/account/profile", { method: "PATCH", body: values });
+}
+
+
+export function updateAssociationRegistry(values) {
+  return request("/organization/registry", {method:"POST",body:values});
 }
