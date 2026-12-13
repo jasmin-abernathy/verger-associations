@@ -54,6 +54,8 @@ export const txt = (strings, ...values) => interpolate(strings, values, false);
 export function initializeLanguage() {
   const locale = getLocale();
   document.documentElement.lang = locale;
+  const loadingHeading = document.getElementById("org-name-header");
+  if (loadingHeading) loadingHeading.textContent = t(loadingHeading.textContent, locale);
   for (const element of document.querySelectorAll("[data-i18n]")) element.textContent = t(element.textContent, locale);
   for (const element of document.querySelectorAll("[data-i18n-aria]")) {
     element.setAttribute("aria-label", t(element.getAttribute("aria-label"), locale));

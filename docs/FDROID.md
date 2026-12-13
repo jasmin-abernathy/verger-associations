@@ -83,3 +83,7 @@ jamais donné automatiquement à un collectif sans déclaration. Le contrôle
 du domaine reste requis pour un espace connecté ; l'exploration locale reste libre.
 Sources du registre : https://recherche-entreprises.api.gouv.fr/openapi.json ;
 https://www.data.gouv.fr/datasets/repertoire-national-des-associations/
+
+## Expérience de compilation indépendante
+
+Une recette expérimentale arm64 est disponible dans le fork : https://github.com/jasmin-abernathy/simplex-chat/tree/build/verger-fdroid-source-22 ; elle construit les bibliothèques depuis les cibles Nix du fork, sans ancien APK ni clé, puis assemble la variante FOSS release. La compilation et le contrôle F-Droid restent à valider. Ne pas préinscrire l'application comme conforme.
