@@ -559,14 +559,25 @@ function verificationCard(context, editable) {
   const organization = context.authority?.organization;
   if (!account?.active || !organization || organization.id !== account.organizationId) return "";
   const identity = organization.registry || {status:"unidentified"};
+  const challenge = context.authority?.registryChallenge;
+  const activeChallenge = challenge?.organizationId === organization.id && challenge?.accountId === account.id && Date.parse(challenge.expiresAt) > Date.now() ? challenge : null;
   const fresh = identity.status === "identified" && Date.parse(identity.checkedAt) + 90 * 86400000 > Date.now();
   return html `<article class="card"><h2>${t("Identité de l’organisation")}</h2>
     <p><strong>${t("Domaine :")}</strong> ${e(organization.domain || "—")} · ${t(organization.domainVerifiedAt ? "Domaine vérifié" : "Domaine non confirmé")}</p>
-    <p><strong>${fresh ? t("Association identifiée") : t(identity.status === "expired" || identity.status === "identified" ? "Identification à renouveler" : "Organisation non identifiée")}</strong></p>
+    <p><strong>${fresh ? t("Association identifiée — site officiel confirmé") : t(identity.status === "expired" || identity.status === "identified" ? "Identification à renouveler" : "Nom déclaré — identité non authentifiée")}</strong></p>
     ${fresh ? html `<p>${e(identity.officialName)} · ${e(identity.identifier)} · <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/${e(identity.siren)}" target="_blank" rel="noopener noreferrer">${t("Voir le registre public")}</a></p>` : ""}
-    <p class="muted">${t("Le domaine vérifié indique un contrôle technique. L’association identifiée correspond à une entrée du registre public ; aucun de ces statuts ne prouve un mandat légal.")}</p>
+    <p class="muted">${t("Un nom, un numéro de registre ou un logo peuvent être copiés. Seul un domaine confirmé par le registre public et contrôlé à nouveau permet une identification officielle. Ce statut ne prouve pas un mandat légal.")}</p>
     ${editable && account.role === "administrator" && organization.domainVerifiedAt ? html `<p>${t("Facultatif : les collectifs informels et organisations non déclarées peuvent utiliser Verger sans identification officielle.")}</p>
-      <form class="form" data-form="association-registry"><label>${t("SIREN ou RNA (France)")}<input name="identifier" required maxlength="20" autocomplete="off" value="${e(identity.identifier || "")}"></label><p class="muted">${t("Le nom doit correspondre au nom officiel. Les associations uniquement inscrites au RNA ne sont pas toutes disponibles via ce service.")}</p><button>${t("Vérifier le registre")}</button></form>
+      <p class="muted">${t("Le nom et le site doivent correspondre aux sources publiques. Si le registre ne fournit pas votre site, vous pouvez continuer sans identification officielle.")}</p>
+      <form data-form="association-registry-start"><button class="secondary">${t(activeChallenge ? "Générer un nouveau code" : "Confirmer le rattachement officiel")}</button></form>
+      ${activeChallenge ? html `<form class="form" data-form="association-registry">
+        <label>${t("SIREN ou RNA (France)")}<input name="identifier" required maxlength="20" autocomplete="off" value="${e(identity.identifier || "")}"></label>
+        <p>${t("Publiez le nouveau code sur le domaine déjà vérifié, par DNS TXT ou dans un fichier HTTPS. Ce code expire après une heure.")}</p>
+        <p>DNS TXT : <code>${e(activeChallenge.dnsName)}</code></p><p><code>${e(activeChallenge.dnsValue)}</code></p>
+        <p>HTTPS : <code>${e(activeChallenge.fileUrl)}</code></p><p><code>${e(activeChallenge.fileContents)}</code></p>
+        <label>${t("Méthode de vérification")}<select name="method"><option value="dns">DNS TXT</option><option value="file">${t("Fichier HTTPS")}</option></select></label>
+        <button>${t("Vérifier le registre et le domaine")}</button>
+      </form>` : ""}
       ${identity.identifier ? html `<form data-form="association-registry-clear"><button class="secondary">${t("Retirer l’identification")}</button></form>` : ""}` : ""}
   </article>`;
 }

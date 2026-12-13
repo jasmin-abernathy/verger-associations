@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openAuthorityDatabase } from "./authority-db.js";
-import { startDomainVerification, completeDomainVerification, normalizeDomain } from "./organization-registration.js";
+import { startDomainVerification, completeDomainVerification, normalizeDomain, startRegistryDomainVerification, proveRegistryDomain, consumeRegistryDomainProof } from "./organization-registration.js";
 
 test("le domaine est validé uniquement par DNS et crée un compte admin", async () => {
   const db = openAuthorityDatabase(":memory:");
@@ -31,6 +31,7 @@ test("le domaine est validé uniquement par DNS et crée un compte admin", async
     const row = db.prepare("SELECT * FROM organizations WHERE id = ?").get(result.organization.id);
     assert.ok(row.domain_verified_at);
     assert.throws(() => startDomainVerification(db, "association.fr"), error => error.status === 409);
+    assert.throws(() => startDomainVerification(db, "www.association.fr"), error => error.status === 409);
     await assert.rejects(
       completeDomainVerification(db, input, { dnsResolver: async () => [[ch.dnsValue]] }),
       error => error.status === 410,
@@ -111,4 +112,27 @@ test("la vérification HTTPS refuse les erreurs de réseau et les méthodes inco
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS total FROM organizations WHERE domain = ?").get("asso.fr").total, 0);
   } finally { db.close(); }
+});
+
+
+test("official domain proof is account-bound, independent of registration and one-use", async () => {
+  const {transaction}=await import("./authority-db.js");
+  const {createAccount}=await import("./consultations-service.js");
+  const db=openAuthorityDatabase(":memory:");
+  try{
+    const ch=startDomainVerification(db,"association.fr");
+    const {account,organization}=await completeDomainVerification(db,{challengeId:ch.challengeId,dnsValue:ch.dnsValue,name:"Association",email:"admin@association.fr",password:"password-long-123456"},{dnsResolver:async()=>[[ch.dnsValue]]});
+    const other=createAccount(db,{organizationId:organization.id,email:"other@association.fr",password:"password-long-123456",role:"administrator"});
+    const member=createAccount(db,{organizationId:organization.id,email:"member@association.fr",password:"password-long-123456",role:"member"});
+    const fresh=startRegistryDomainVerification(db,account);
+    assert.throws(()=>startRegistryDomainVerification(db,member),e=>e.status===403);
+    const input={challengeId:fresh.challengeId,dnsValue:fresh.dnsValue,method:"file"};
+    await assert.rejects(proveRegistryDomain(db,other,input,{fileReader:async()=>fresh.fileContents}),e=>e.status===410);
+    await assert.rejects(proveRegistryDomain(db,account,input,{fileReader:async()=>ch.fileContents}),e=>e.code==="file_not_verified");
+    await assert.rejects(completeDomainVerification(db,{...input,name:"Fake",email:"evil@evil.fr",password:"password-long-123456"},{fileReader:async()=>fresh.fileContents}),e=>e.status===410);
+    const proof=await proveRegistryDomain(db,account,input,{fileReader:async domain=>{assert.equal(domain,"association.fr");return fresh.fileContents;}});
+    transaction(db,()=>consumeRegistryDomainProof(db,account,proof));
+    await assert.rejects(proveRegistryDomain(db,account,input,{fileReader:async()=>fresh.fileContents}),e=>e.status===410);
+    assert.throws(()=>transaction(db,()=>consumeRegistryDomainProof(db,account,proof)),e=>e.status===410);
+  }finally{db.close();}
 });

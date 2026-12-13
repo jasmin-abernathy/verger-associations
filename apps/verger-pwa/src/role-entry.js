@@ -39,11 +39,12 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
   const domainInput = localizeMarkup("<label>Nom de domaine de l’association<input name=\"newDomain\" required placeholder=\"association.fr\" autocapitalize=\"none\" spellcheck=\"false\" value=\"")+e(newDomain ? selectedDomain : "")+'"></label>';
   const domain = known.length
     ? localizeMarkup("<label>Association<select name=\"domain\" data-association-select>") + known.map(org =>
-      '<option value="'+e(org.domain)+'"'+(org.domain===selectedDomain?' selected':'')+'>'+e(org.name || org.domain)+'</option>').join("") +
+      '<option value="'+e(org.domain)+'"'+(org.domain===selectedDomain?' selected':'')+'>'+e(org.name ? org.name + ' — ' + org.domain : org.domain)+'</option>').join("") +
       '<option value="__new__"'+(newDomain?' selected':'')+localizeMarkup(">Autre association…</option></select></label>") + (newDomain ? domainInput : '')
     : localizeMarkup("<label>Nom de domaine de l’association<input name=\"domain\" required placeholder=\"association.fr\" autocapitalize=\"none\" spellcheck=\"false\" value=\"")+e(selectedDomain)+'"></label>';
+  const domainWarning = html `<p class="muted">${t("Vérifiez le domaine auprès de l’association par un canal de confiance. Un nom ou un logo affiché ne suffit pas à prouver son identité.")}</p>`;
   if (state.view === "login") {
-    return prefix + localizeMarkup("<p>Connectez-vous avec votre compte personnel. Vos droits sont déterminés par le serveur.</p><form data-form=\"entry-login\" class=\"form\">")+domain+
+    return prefix + domainWarning + localizeMarkup("<p>Connectez-vous avec votre compte personnel. Vos droits sont déterminés par le serveur.</p><form data-form=\"entry-login\" class=\"form\">")+domain+
       localizeMarkup("<label>Adresse e-mail<input name=\"email\" type=\"email\" autocomplete=\"username\" maxlength=\"254\" value=\"")+e(state.email || '')+'" required></label>'+
       localizeMarkup("<label>Mot de passe<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>")+remember+localizeMarkup("<button>Se connecter</button>")+retry+localizeMarkup("<button type=\"button\" class=\"secondary\" data-action=\"entry-recovery\">Mot de passe oublié / premier mot de passe</button></form>")+
       localizeMarkup("<div class=\"entry-actions\"><button type=\"button\" class=\"secondary\" data-action=\"entry-accept\">J’ai un code d’invitation</button>")+
@@ -57,7 +58,7 @@ export function renderRoleEntry(state, { apiUrl = "", error = "", loading = fals
       localizeMarkup("<div class=\"entry-actions\"><button type=\"button\" class=\"secondary\" data-action=\"entry-login\">Retour à la connexion</button></div></article>");
   }
   if (state.view === "request") {
-    return prefix +
+    return prefix + domainWarning +
       (state.requestDone ? localizeMarkup("<p role=\"status\">Votre demande a été transmise si l’association dispose d’un espace actif. Après validation par la présidence, vous recevrez votre code personnel de connexion.</p>") :
       localizeMarkup("<p>La demande est destinée à la présidence de l’association. Elle ne crée pas de compte sans validation. Renseignez le domaine de l’association ou son code : un seul des deux suffit.</p><form data-form=\"entry-request\" class=\"form\"><label>Accès demandé<select name=\"requestRole\">")+ENTRY_ROLES.map(role=>'<option value="'+e(role.serverRole)+'"'+(role.key===state.role?' selected':'')+'>'+e(role.title)+'</option>').join("")+'</select></label>'+domain.replaceAll(" required", "")+ localizeMarkup("<label>Code de l’association (facultatif si le domaine est renseigné)<input name=\"joinCode\" maxlength=\"20\" autocapitalize=\"characters\" autocomplete=\"off\" spellcheck=\"false\" value=\"")+e(state.joinCode || '')+'"></label>'+
       localizeMarkup("<label>Votre adresse e-mail<input name=\"email\" type=\"email\" autocomplete=\"email\" required maxlength=\"254\" value=\"")+e(state.email || '')+'"></label>'+

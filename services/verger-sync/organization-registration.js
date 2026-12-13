@@ -28,7 +28,8 @@ export function normalizeDomain(input) {
 }
 
 function ensureUnclaimed(db, domain) {
-  if (db.prepare("SELECT id FROM organizations WHERE domain = ?").get(domain)) {
+  const alias = domain.startsWith("www.") ? domain.slice(4) : "www." + domain;
+  if (db.prepare("SELECT id FROM organizations WHERE domain IN (?, ?)").get(domain, alias)) {
     fail(409, "domain_claimed", "Ce nom de domaine a déjà été associé à une association");
   }
 }
@@ -38,11 +39,21 @@ export function startDomainVerification(db, rawDomain) {
   ensureUnclaimed(db, domain);
   // Éliminer les anciens défis sans bloquer le domaine d'autrui.
   db.prepare("DELETE FROM domain_verifications WHERE expires_at < ?").run(now());
+  return createChallenge(db, domain);
+}
+
+function createChallenge(db, domain, actor = null) {
   const id = randomUUID();
   const token = randomSecret(32);
   const expiresAt = new Date(Date.now() + TTL_MS).toISOString();
-  db.prepare("INSERT INTO domain_verifications (id, domain, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
-    .run(id, domain, hashSecret(token), expiresAt, now());
+  if (actor) {
+    db.prepare("DELETE FROM registry_domain_verifications WHERE expires_at < ?").run(now());
+    db.prepare("INSERT INTO registry_domain_verifications (id, organization_id, account_id, domain, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, actor.organizationId, actor.id, domain, hashSecret(token), expiresAt, now());
+  } else {
+    db.prepare("INSERT INTO domain_verifications (id, domain, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, domain, hashSecret(token), expiresAt, now());
+  }
   return {
     challengeId: id, domain, expiresAt,
     dnsType: "TXT", dnsName: "_verger." + domain,
@@ -75,6 +86,32 @@ export async function completeDomainVerification(db, payload, { dnsResolver = re
   if (!String(payload.email || "").includes("@")) fail(400, "invalid_email", "Adresse e-mail invalide");
   if (String(payload.password || "").length < 12) fail(400, "invalid_password", "Mot de passe : au moins 12 caractères");
 
+  await checkProof(challenge, payload, {dnsResolver, fileReader});
+
+  return transaction(db, () => {
+    const latest = db.prepare("SELECT * FROM domain_verifications WHERE id = ?").get(challengeId);
+    if (!latest || latest.used_at || latest.expires_at <= now()) fail(410, "verification_expired", "Code expiré ou déjà utilisé");
+    ensureUnclaimed(db, domain);
+    const organizationId = createOrganization(db, { name });
+    const domainVerifiedAt = now();
+    db.prepare("UPDATE organizations SET domain = ?, domain_verified_at = ?, description = ?, theme_color = ?, modules_json = ? WHERE id = ?")
+      .run(domain, domainVerifiedAt, description, color, JSON.stringify(modules), organizationId);
+    const account = createAccount(db, {
+      organizationId, email: payload.email, password: payload.password, role: "administrator",
+    });
+    db.prepare("UPDATE domain_verifications SET used_at = ? WHERE id = ?").run(now(), challengeId);
+    const session = createSession(db, account);
+    return {
+      account,
+      organization: { id: organizationId, name, description, domain, domainVerified: true, domainVerifiedAt, registry: {status:"unidentified"}, themeColor: color, modules },
+      session,
+    };
+  });
+}
+
+
+async function checkProof(challenge, payload, {dnsResolver, fileReader}) {
+  const domain = challenge.domain;
   const method = payload.method === undefined ? "dns" : String(payload.method || "");
   if (!["dns", "file"].includes(method)) {
     fail(400, "invalid_verification_method", "Choisissez DNS TXT ou fichier HTTPS");
@@ -106,23 +143,32 @@ export async function completeDomainVerification(db, payload, { dnsResolver = re
     }
   }
 
-  return transaction(db, () => {
-    const latest = db.prepare("SELECT * FROM domain_verifications WHERE id = ?").get(challengeId);
-    if (!latest || latest.used_at || latest.expires_at <= now()) fail(410, "verification_expired", "Code expiré ou déjà utilisé");
-    ensureUnclaimed(db, domain);
-    const organizationId = createOrganization(db, { name });
-    const domainVerifiedAt = now();
-    db.prepare("UPDATE organizations SET domain = ?, domain_verified_at = ?, description = ?, theme_color = ?, modules_json = ? WHERE id = ?")
-      .run(domain, domainVerifiedAt, description, color, JSON.stringify(modules), organizationId);
-    const account = createAccount(db, {
-      organizationId, email: payload.email, password: payload.password, role: "administrator",
-    });
-    db.prepare("UPDATE domain_verifications SET used_at = ? WHERE id = ?").run(now(), challengeId);
-    const session = createSession(db, account);
-    return {
-      account,
-      organization: { id: organizationId, name, description, domain, domainVerified: true, domainVerifiedAt, registry: {status:"unidentified"}, themeColor: color, modules },
-      session,
-    };
-  });
+}
+
+export function startRegistryDomainVerification(db, actor) {
+  if (!actor?.active || actor.role !== "administrator" || actor.needsPassword)
+    fail(403, "forbidden", "Modification réservée à la présidence.");
+  const row = db.prepare("SELECT domain, domain_verified_at FROM organizations WHERE id=?").get(actor.organizationId);
+  if (!row?.domain || !row.domain_verified_at) fail(409, "domain_not_verified", "Vérifiez d’abord le domaine de votre organisation.");
+  return createChallenge(db, row.domain, actor);
+}
+
+export async function proveRegistryDomain(db, actor, payload, {dnsResolver = resolveTxt, fileReader = readVerificationFile} = {}) {
+  if (!actor?.active || actor.role !== "administrator" || actor.needsPassword)
+    fail(403, "forbidden", "Modification réservée à la présidence.");
+  const challengeId = String(payload?.challengeId || "");
+  const challenge = db.prepare("SELECT * FROM registry_domain_verifications WHERE id=? AND organization_id=? AND account_id=?").get(challengeId,actor.organizationId,actor.id);
+  if (!challenge || challenge.used_at || challenge.expires_at <= now())
+    fail(410,"verification_expired","Vérification expirée : recommencez pour obtenir un nouveau code");
+  const updated = db.prepare("UPDATE registry_domain_verifications SET attempts=attempts+1 WHERE id=? AND attempts<20 AND used_at IS NULL").run(challengeId);
+  if (updated.changes !== 1) fail(429,"verification_attempts","Trop d'essais : générez un nouveau code");
+  await checkProof(challenge, payload, {dnsResolver, fileReader});
+  return {challengeId,domain:challenge.domain};
+}
+
+// Must be called in the same database transaction as establishing the registry link.
+export function consumeRegistryDomainProof(db, actor, proof) {
+  const updated = db.prepare("UPDATE registry_domain_verifications SET used_at=? WHERE id=? AND organization_id=? AND account_id=? AND domain=? AND expires_at>? AND used_at IS NULL")
+    .run(now(),proof.challengeId,actor.organizationId,actor.id,proof.domain,now());
+  if (updated.changes !== 1) fail(410,"verification_expired","Code expiré ou déjà utilisé");
 }

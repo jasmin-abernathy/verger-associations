@@ -124,7 +124,7 @@ export function migrateAuthorityDatabase(db) {
   const columns = db.prepare("PRAGMA table_info(organizations)").all().map(row => row.name);
   for (const [name, type] of [
     ["domain", "TEXT"], ["domain_verified_at", "TEXT"],
-    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"], ["registry_identifier", "TEXT"], ["registry_name", "TEXT"], ["registry_siren", "TEXT"], ["registry_verified_at", "TEXT"]
+    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"], ["registry_identifier", "TEXT"], ["registry_name", "TEXT"], ["registry_siren", "TEXT"], ["registry_verified_at", "TEXT"], ["registry_rna", "TEXT"], ["registry_link_domain", "TEXT"], ["registry_linked_at", "TEXT"]
   ]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE organizations ADD COLUMN ${name} ${type}`);
   }
@@ -135,6 +135,19 @@ export function migrateAuthorityDatabase(db) {
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_join_code ON organizations(join_code);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_domain_unique ON organizations(domain);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_registry_link_siren ON organizations(registry_siren) WHERE registry_linked_at IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_registry_link_rna ON organizations(registry_rna) WHERE registry_linked_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS registry_domain_verifications (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      domain TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS domain_verifications (
       id TEXT PRIMARY KEY,
       domain TEXT NOT NULL,

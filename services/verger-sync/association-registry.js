@@ -1,3 +1,4 @@
+import { officialWebsiteMatches } from "./registry-website-directory.js";
 import { AuthorityError } from "./consultations-service.js";
 
 const ENDPOINT = "https://recherche-entreprises.api.gouv.fr/search";
@@ -6,14 +7,15 @@ export const REGISTRY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const fail = (status, code, message) => { throw new AuthorityError(status, code, message); };
 const normalizeName = name => String(name || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-export function registryStatus(row, now = Date.now()) {
-  if (!row?.registry_identifier || !row.registry_name || !row.registry_verified_at)
+export function registryStatus(row, now = Date.now(), websiteMatches = officialWebsiteMatches) {
+  if (!row?.registry_linked_at || !row.registry_identifier || !row.registry_name || !row.registry_verified_at || !row.domain_verified_at)
     return { status:"unidentified" };
   const checkedAt = Date.parse(row.registry_verified_at);
   const status = !Number.isFinite(checkedAt) || checkedAt > now || now - checkedAt >= REGISTRY_TTL_MS ||
-    normalizeName(row.name) !== normalizeName(row.registry_name) ? "expired" : "identified";
+    normalizeName(row.name) !== normalizeName(row.registry_name) || row.registry_link_domain !== row.domain ||
+    !websiteMatches(row.registry_rna,row.domain,{now}) ? "expired" : "identified";
   return { status, identifier:row.registry_identifier, officialName:row.registry_name,
-    checkedAt:row.registry_verified_at, source:"FR_SIRENE", siren:row.registry_siren };
+    checkedAt:row.registry_verified_at, source:"FR_SIRENE_RNA", siren:row.registry_siren };
 }
 
 export async function verifyAssociationRegistry(identifier, declaredName, { fetcher = fetch, now = Date.now() } = {}) {
@@ -60,5 +62,25 @@ export async function verifyAssociationRegistry(identifier, declaredName, { fetc
   if (typeof record.nom_complet !== "string" || record.nom_complet.length > 500) fail(503,"registry_unavailable","Le registre public est momentanément indisponible. Réessayez plus tard.");
   // Only persist the public organization's identity; never collect directors,
   // addresses, or unrelated results from the public API.
-  return { identifier:id, officialName:record.nom_complet, siren:record.siren, checkedAt:new Date(now).toISOString() };
+  return { identifier:id, officialName:record.nom_complet, siren:record.siren, rna: /^W[0-9]{9}$/.test(String(record.complements?.identifiant_association || "").toUpperCase()) ? String(record.complements.identifiant_association).toUpperCase() : null, checkedAt:new Date(now).toISOString() };
+}
+
+
+// No identifier supplied by a user can reserve a registry identity on its own.
+export function assertOfficialWebsite(result, domain, websiteMatches=officialWebsiteMatches) {
+  if (!websiteMatches(result.rna,domain))
+    fail(409,"registry_site_not_confirmed","Le registre public ne confirme pas ce domaine comme site de cette association. Vous pouvez continuer sans identification officielle.");
+}
+
+// Caller must hold an immediate transaction and revalidate the administrator's session.
+export function establishRegistryLink(db, organization, result, proof, websiteMatches=officialWebsiteMatches) {
+  if (!organization?.domain_verified_at || organization.domain !== proof.domain)
+    fail(409,"registry_domain_changed","Le domaine a changé. Recommencez la vérification.");
+  assertOfficialWebsite(result,organization.domain,websiteMatches);
+  if (organization.registry_linked_at && (organization.registry_siren !== result.siren || organization.registry_rna !== result.rna))
+    fail(409,"registry_already_linked","Retirez explicitement l’identification existante avant de la remplacer.");
+  const taken=db.prepare("SELECT id FROM organizations WHERE id<>? AND registry_linked_at IS NOT NULL AND (registry_siren=? OR registry_rna=?)").get(organization.id,result.siren,result.rna);
+  if (taken) fail(409,"registry_claimed","Cette association est déjà rattachée à un espace. Contactez son administrateur ou le support.");
+  db.prepare("UPDATE organizations SET registry_identifier=?,registry_name=?,registry_siren=?,registry_verified_at=?,registry_rna=?,registry_link_domain=?,registry_linked_at=? WHERE id=?")
+    .run(result.identifier,result.officialName,result.siren,result.checkedAt,result.rna,organization.domain,new Date().toISOString(),organization.id);
 }

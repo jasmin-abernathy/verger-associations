@@ -575,7 +575,7 @@ async function handleForm(form) {
     await handleSetupForm(form, type, values);
     return;
   }
-  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "association-theme", "account-invite", "association-registry", "association-registry-clear"].includes(type) && !isAdministrator()) {
+  if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "association-theme", "account-invite", "association-registry", "association-registry-clear", "association-registry-start"].includes(type) && !isAdministrator()) {
     showToast(t("Fonction réservée aux administrateurs"), true);
     return;
   }
@@ -760,17 +760,29 @@ async function handleForm(form) {
     case "resource-edit":
       mutate((doc) => updateResource(doc, form.dataset.id, values), t("Ressource mise à jour"));
       break;
+    case "association-registry-start":
     case "association-registry":
     case "association-registry-clear": {
       const account = authorityState.account;
       const button = form.querySelector("button");
       if (button) button.disabled = true;
       try {
-        const {organization} = await updateAssociationRegistry(type === "association-registry-clear" ? {clear:true} : {identifier:values.identifier});
+        if (type === "association-registry-start") {
+          const {challenge} = await updateAssociationRegistry({start:true});
+          if (!isCurrentAssociation(account, account.organizationId)) return;
+          authorityState.registryChallenge = {...challenge,organizationId:account.organizationId,accountId:account.id};
+          render();
+          return;
+        }
+        const challenge = authorityState.registryChallenge;
+        if (type === "association-registry" && (!challenge || challenge.organizationId !== account.organizationId || challenge.accountId !== account.id))
+          throw new Error(t("Générez d’abord un nouveau code."));
+        const {organization} = await updateAssociationRegistry(type === "association-registry-clear" ? {clear:true} : {identifier:values.identifier,method:values.method,challengeId:challenge.challengeId,dnsValue:challenge.dnsValue});
         if (!isCurrentAssociation(account, organization.id)) return;
+        authorityState.registryChallenge = null;
         authorityState.organization = organization;
         render();
-        showToast(t(type === "association-registry-clear" ? "Identification retirée." : "Association identifiée dans le registre public."));
+        showToast(t(type === "association-registry-clear" ? "Identification retirée." : "Association identifiée — site officiel confirmé."));
       } catch (error) { showToast(authorityMessage(error), true); }
       finally { if (button) button.disabled = false; }
       return;

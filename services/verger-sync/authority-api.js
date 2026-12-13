@@ -1,8 +1,8 @@
-import { registryStatus, verifyAssociationRegistry } from "./association-registry.js";
+import { registryStatus, verifyAssociationRegistry, establishRegistryLink } from "./association-registry.js";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
 import express from "express";
-import { startDomainVerification, completeDomainVerification } from "./organization-registration.js";
+import { startDomainVerification, completeDomainVerification, startRegistryDomainVerification, proveRegistryDomain, consumeRegistryDomainProof } from "./organization-registration.js";
 import {
   acceptInvitation,
   AuthorityError,
@@ -49,7 +49,7 @@ function organizationProfile(db, account) {
   const profile = db.prepare(`SELECT id, name, domain, COALESCE(description, '') AS description,
     theme_color AS themeColor, logo_data_url AS logoDataUrl, join_code AS joinCode, domain_verified_at AS domainVerifiedAt FROM organizations WHERE id = ?`).get(account.organizationId);
   if (account.role !== "administrator") delete profile.joinCode;
-  profile.registry = registryStatus(db.prepare("SELECT name, registry_identifier, registry_name, registry_siren, registry_verified_at FROM organizations WHERE id=?").get(account.organizationId));
+  profile.registry = registryStatus(db.prepare("SELECT * FROM organizations WHERE id=?").get(account.organizationId));
   profile.memberCount = organizationMemberCount(db, account.organizationId);
   profile.memberDirectoryEnabled = organizationModules(db, account.organizationId).includes(MEMBER_DIRECTORY);
   return profile;
@@ -278,20 +278,26 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
         throw new AuthorityError(403,"forbidden","Modification réservée à la présidence.");
       if (challengeRateLimited(request,"registry"))
         throw new AuthorityError(429,"registry_rate_limit","Trop de demandes depuis cette connexion. Réessayez plus tard.");
-      const initial = db.prepare("SELECT name, domain_verified_at FROM organizations WHERE id=?").get(account.organizationId);
+      const initial = db.prepare("SELECT * FROM organizations WHERE id=?").get(account.organizationId);
       if (!initial?.domain_verified_at) throw new AuthorityError(409,"domain_not_verified","Vérifiez d’abord le domaine de votre organisation.");
-      if (request.body?.clear === true) {
-        db.prepare("UPDATE organizations SET registry_identifier=NULL, registry_name=NULL, registry_siren=NULL, registry_verified_at=NULL WHERE id=?").run(account.organizationId);
+      if (request.body?.start === true) {
+        return response.json({challenge:startRegistryDomainVerification(db,account)});
+      } else if (request.body?.clear === true) {
+        db.prepare("UPDATE organizations SET registry_identifier=NULL, registry_name=NULL, registry_siren=NULL, registry_verified_at=NULL, registry_rna=NULL, registry_link_domain=NULL, registry_linked_at=NULL WHERE id=?").run(account.organizationId);
       } else {
+        // Verify an account-specific, one-use challenge against the already verified site.
+        const proof = await proveRegistryDomain(db,account,request.body);
         const result = await verifyAssociationRegistry(request.body?.identifier, initial.name);
-        // Recheck account permissions, session and name after the network await.
-        const current = accountFromSessionToken(db, request.sessionToken);
-        if (!current || current.id !== account.id || current.role !== "administrator" || current.needsPassword ||
-            current.organizationId !== account.organizationId)
-          throw new AuthorityError(403,"forbidden","Modification réservée à la présidence.");
-        const updated = db.prepare("UPDATE organizations SET registry_identifier=?, registry_name=?, registry_siren=?, registry_verified_at=? WHERE id=? AND name=? AND domain_verified_at IS NOT NULL")
-          .run(result.identifier, result.officialName, result.siren, result.checkedAt, account.organizationId, initial.name);
-        if (updated.changes !== 1) throw new AuthorityError(409,"registry_name_changed","Le nom de l’association a changé. Réessayez.");
+        transaction(db, () => {
+          const current = accountFromSessionToken(db, request.sessionToken);
+          if (!current || !current.active || current.id !== account.id || current.role !== "administrator" || current.needsPassword || current.organizationId !== account.organizationId)
+            throw new AuthorityError(403,"forbidden","Modification réservée à la présidence.");
+          const latest = db.prepare("SELECT * FROM organizations WHERE id=?").get(account.organizationId);
+          if (!latest || latest.name !== initial.name || latest.domain !== initial.domain)
+            throw new AuthorityError(409,"registry_name_changed","Le nom ou le domaine de l’association a changé. Réessayez.");
+          consumeRegistryDomainProof(db,current,proof);
+          establishRegistryLink(db,latest,result,proof);
+        });
       }
       response.json({ organization:organizationFor(account) });
     } catch (error) { next(error); }
