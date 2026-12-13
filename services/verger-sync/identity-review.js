@@ -1,4 +1,4 @@
-import {randomUUID, randomBytes, createCipheriv, createDecipheriv, timingSafeEqual} from "node:crypto";
+import {randomUUID, randomBytes, createCipheriv, createDecipheriv, timingSafeEqual, createHash} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {transaction} from "./authority-db.js";
@@ -10,31 +10,53 @@ const validIdentifier=id=>/^W[0-9]{9}$|^[0-9]{9}$/.test(id);
 const cleanId=value=>String(value||"").trim().toUpperCase().replace(/\s+/g,"");
 const fileFor=(config,id)=>path.join(config.directory,id+".enc");
 function activeAdmin(account){if(!account?.active || account.role!=="administrator" || account.needsPassword) fail(403,"forbidden","Modification réservée à la présidence.");}
+const digest=value=>createHash("sha256").update(value).digest();
 export function identityReviewConfig(env=process.env){
-  if(!/^[a-fA-F0-9]{64}$/.test(env.VERGER_REVIEW_KEY||"") || !/^[a-fA-F0-9]{64,128}$/.test(env.VERGER_REVIEW_TOKEN||"") || !path.isAbsolute(env.VERGER_REVIEW_DIRECTORY||"")) return null;
-  const directory=env.VERGER_REVIEW_DIRECTORY;
+  // The optional private config file lives beside the authority database, never in the web root.
+  const configPath=env.VERGER_REVIEW_CONFIG_FILE || (path.isAbsolute(env.VERGER_AUTH_DB||"") ? path.join(path.dirname(env.VERGER_AUTH_DB),"identity-review-config.json") : "");
+  let values={directory:env.VERGER_REVIEW_DIRECTORY,key:env.VERGER_REVIEW_KEY,
+    tokenHash:/^[a-fA-F0-9]{64,128}$/.test(env.VERGER_REVIEW_TOKEN||"") ? digest(env.VERGER_REVIEW_TOKEN).toString("hex") : "",
+    intakeEnabled:env.VERGER_REVIEW_INTAKE_ENABLED!=="false",volatile:false};
+  if(configPath && fs.existsSync(configPath)){
+    const st=fs.lstatSync(configPath);
+    if(!path.isAbsolute(configPath) || !st.isFile() || st.isSymbolicLink() || (st.mode&0o077) || (process.getuid && st.uid!==process.getuid()))
+      throw Error("Review configuration must be private (0600)");
+    if(st.size>8192)throw Error("Invalid review configuration");
+    const config=JSON.parse(fs.readFileSync(configPath,"utf8"));
+    values={directory:config.directory,key:config.encryptionKey,tokenHash:config.reviewerTokenHash,intakeEnabled:config.intakeEnabled===true,volatile:config.volatile===true};
+  }
+  if(!/^[a-fA-F0-9]{64}$/.test(values.key||"") || !/^[a-fA-F0-9]{64}$/.test(values.tokenHash||"") || !path.isAbsolute(values.directory||"")) return null;
+  const directory=values.directory;
   fs.mkdirSync(directory,{recursive:true,mode:0o700});
   const st=fs.lstatSync(directory);
-  if(!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077)) throw Error("Review directory must be private (0700)");
-  return {directory,key:Buffer.from(env.VERGER_REVIEW_KEY,"hex"),token:env.VERGER_REVIEW_TOKEN};
+  if(!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) || (process.getuid && st.uid!==process.getuid())) throw Error("Review directory must be private (0700)");
+  if(values.volatile && fs.statfsSync(directory).type!==0x01021994)throw Error("Review directory is not on tmpfs");
+  return {directory,key:Buffer.from(values.key,"hex"),tokenHash:Buffer.from(values.tokenHash,"hex"),intakeEnabled:values.intakeEnabled,volatile:values.volatile};
 }
 function enabled(config){if(!config)fail(503,"review_disabled","La validation humaine est momentanément indisponible. Aucun document n’a été collecté.");}
+function intakeEnabled(config){enabled(config);if(!config.intakeEnabled)fail(503,"review_disabled","La validation humaine est momentanément indisponible. Aucun document n’a été collecté.");}
 export function reviewerAuthenticated(config,header){
-  if(!config || typeof header!=="string" || !header.startsWith("Bearer "))return false;
-  const candidate=Buffer.from(header.slice(7)),actual=Buffer.from(config.token);
-  return candidate.length===actual.length && timingSafeEqual(candidate,actual);
+  if(!config || typeof header!=="string" || !/^Bearer [a-fA-F0-9]{64,128}$/.test(header))return false;
+  return timingSafeEqual(digest(header.slice(7)),config.tokenHash);
 }
 function removeFile(config,id){try {fs.unlinkSync(fileFor(config,id));} catch(e){if(e.code!=="ENOENT")throw e;}}
 export function purgeIdentityReviews(db,config){
   if(!config)return;
   const cutoff=now();
-  db.prepare("UPDATE identity_reviews SET status='expired',decided_at=? WHERE status IN ('draft','pending') AND expires_at<=?").run(cutoff,cutoff);
-  for(const name of fs.readdirSync(config.directory)){
-    if(!/^[a-f0-9-]{36}\.enc$/.test(name))continue;
-    const id=name.slice(0,-4);
-    if(!db.prepare("SELECT id FROM identity_reviews WHERE id=? AND status='pending' AND expires_at>?").get(id,cutoff)) removeFile(config,id);
-  }
-  db.prepare("DELETE FROM identity_reviews WHERE decided_at IS NOT NULL AND decided_at<?").run(new Date(Date.now()-90*DAY).toISOString());
+  // Shared SQLite write lock serializes this cleanup with an upload on another Passenger process.
+  return transaction(db,()=>{
+    db.prepare("UPDATE identity_reviews SET status='expired',decided_at=? WHERE status IN ('draft','pending') AND expires_at<=?").run(cutoff,cutoff);
+    const rows=db.prepare("SELECT id FROM identity_reviews WHERE status='pending'").all();
+    for(const row of rows) {
+      if(!fs.existsSync(fileFor(config,row.id)))db.prepare("UPDATE identity_reviews SET status='expired',decided_at=? WHERE id=? AND status='pending'").run(cutoff,row.id);
+    }
+    for(const name of fs.readdirSync(config.directory)){
+      if(!/^[a-f0-9-]{36}\.enc$/.test(name))continue;
+      const id=name.slice(0,-4);
+      if(!db.prepare("SELECT id FROM identity_reviews WHERE id=? AND status='pending' AND expires_at>?").get(id,cutoff)) removeFile(config,id);
+    }
+    db.prepare("DELETE FROM identity_reviews WHERE decided_at IS NOT NULL AND decided_at<?").run(new Date(Date.now()-90*DAY).toISOString());
+  });
 }
 function publicReview(row,actor){
   return row ? {id:row.id,identifier:row.identifier,status:row.status,expiresAt:row.expires_at,decidedAt:row.decided_at,canUpload:row.account_id===actor?.id}:null;
@@ -42,10 +64,10 @@ function publicReview(row,actor){
 export function reviewForAccount(db,config,actor){
   activeAdmin(actor); if(!config)return {available:false,review:null};
   purgeIdentityReviews(db,config);
-  return {available:true,review:publicReview(db.prepare("SELECT * FROM identity_reviews WHERE organization_id=? ORDER BY created_at DESC LIMIT 1").get(actor.organizationId),actor)};
+  return {available:config.intakeEnabled,review:publicReview(db.prepare("SELECT * FROM identity_reviews WHERE organization_id=? ORDER BY created_at DESC LIMIT 1").get(actor.organizationId),actor)};
 }
 export function beginIdentityReview(db,config,actor,rawId){
-  enabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);
+  intakeEnabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);
   const identifier=cleanId(rawId);
   if(!validIdentifier(identifier))fail(400,"registry_invalid_identifier","Indiquez un SIREN (9 chiffres) ou un numéro RNA (W suivi de 9 chiffres).");
   const org=db.prepare("SELECT * FROM organizations WHERE id=?").get(actor.organizationId);
@@ -67,23 +89,25 @@ function decodePdf(data){
   return bytes;
 }
 export function uploadIdentityReview(db,config,actor,id,document,acknowledged){
-  enabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);
+  intakeEnabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);
   if(acknowledged!==true)fail(400,"review_notice_required","Confirmez les consignes de confidentialité.");
-  const row=db.prepare("SELECT * FROM identity_reviews WHERE id=? AND organization_id=? AND account_id=? AND status='draft' AND expires_at>?").get(id,actor.organizationId,actor.id,now());
-  if(!row)fail(404,"review_not_found","Demande introuvable ou expirée.");
-  const bytes=decodePdf(document);
-  const iv=randomBytes(12),cipher=createCipheriv("aes-256-gcm",config.key,iv);
-  cipher.setAAD(Buffer.from(row.id));
-  const encrypted=Buffer.concat([cipher.update(bytes),cipher.final()]);
-  bytes.fill(0);
-  const dest=fileFor(config,row.id);
-  // No original filename or plaintext is written to disk. File id is server-generated.
-  fs.writeFileSync(dest,Buffer.concat([iv,cipher.getAuthTag(),encrypted]),{flag:"wx",mode:0o600});
+  let writtenId=null;
   try {
-    const updated=db.prepare("UPDATE identity_reviews SET status='pending' WHERE id=? AND status='draft'").run(row.id);
-    if(updated.changes!==1)fail(409,"review_exists","Une demande est déjà en cours.");
-  } catch(e){removeFile(config,row.id);throw e;}
-  return publicReview({...row,status:"pending"},actor);
+    return transaction(db,()=>{
+      const row=db.prepare("SELECT * FROM identity_reviews WHERE id=? AND organization_id=? AND account_id=? AND status='draft' AND expires_at>?").get(id,actor.organizationId,actor.id,now());
+      if(!row)fail(404,"review_not_found","Demande introuvable ou expirée.");
+      const bytes=decodePdf(document);
+      const iv=randomBytes(12),cipher=createCipheriv("aes-256-gcm",config.key,iv);
+      cipher.setAAD(Buffer.from(row.id));
+      let encrypted;
+      try{encrypted=Buffer.concat([cipher.update(bytes),cipher.final()]);}finally{bytes.fill(0);}
+      fs.writeFileSync(fileFor(config,row.id),Buffer.concat([iv,cipher.getAuthTag(),encrypted]),{flag:"wx",mode:0o600});
+      writtenId=row.id;
+      const updated=db.prepare("UPDATE identity_reviews SET status='pending' WHERE id=? AND status='draft'").run(row.id);
+      if(updated.changes!==1)fail(409,"review_exists","Une demande est déjà en cours.");
+      return publicReview({...row,status:"pending"},actor);
+    });
+  } catch(e){ if(writtenId) removeFile(config,writtenId);throw e; }
 }
 export function cancelIdentityReview(db,config,actor,id){
   enabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);

@@ -10,7 +10,7 @@ let token="";
 const byId=id=>document.getElementById(id), queue=byId("queue"), message=byId("message");
 const element=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node;};
 async function request(path,body){
-  const response=await fetch("/api/v1/identity-review/"+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store",credentials:"omit",redirect:"error"});
+  const response=await fetch(new URL(location.pathname.slice(0,location.pathname.lastIndexOf("/identity-review"))+"/api/v1/identity-review/"+path,location.origin),{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store",credentials:"omit",redirect:"error"});
   if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.message||"Requête refusée");}
   return response;
 }

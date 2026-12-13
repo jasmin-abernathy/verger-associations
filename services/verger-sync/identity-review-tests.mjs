@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {mkdtempSync,readFileSync,readdirSync,rmSync} from "node:fs";
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync,unlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {randomBytes} from "node:crypto";
+import {randomBytes,createHash} from "node:crypto";
 import {openAuthorityDatabase} from "./authority-db.js";
 import {createOrganization,createAccount} from "./consultations-service.js";
 import {registryStatus} from "./association-registry.js";
@@ -84,4 +84,34 @@ test("cancellation, expiration and changed applicant never grant a badge",()=>{
     assert.throws(()=>decideIdentityReview(f.db,f.config,draft.id,{decision:"approved",verifiedRna:"W123456789",independentConfirmation:true}),e=>e.code==="review_changed");
     assert.equal(registryStatus(f.row(admin.organizationId)).status,"unidentified");
   }finally{f.close();}
+});
+
+test("private file configuration supports a reviewer-only setup and missing volatile files expire",()=>{
+  const f=fixture();
+  const configPath=join(f.dir,"identity-review-config.json");
+  try{
+    const token=randomBytes(32).toString("hex");
+    const configFile={directory:f.dir,encryptionKey:randomBytes(32).toString("hex"),reviewerTokenHash:createHash("sha256").update(token).digest("hex"),intakeEnabled:false};
+    writeFileSync(configPath,JSON.stringify(configFile),{mode:0o600});
+    const config=identityReviewConfig({VERGER_REVIEW_CONFIG_FILE:configPath});
+    const admin=f.account("association.fr");
+    assert.equal(reviewerAuthenticated(config,"Bearer "+token),true);
+    assert.equal(reviewForAccount(f.db,config,admin).available,false);
+    assert.throws(()=>beginIdentityReview(f.db,config,admin,"123456789"),e=>e.code==="review_disabled");
+    const draft=beginIdentityReview(f.db,f.config,admin,"123456789");
+    uploadIdentityReview(f.db,f.config,admin,draft.id,data,true);
+    unlinkSync(join(f.dir,draft.id+".enc"));
+    purgeIdentityReviews(f.db,f.config);
+    assert.equal(reviewForAccount(f.db,f.config,admin).review.status,"expired");
+    assert.equal(beginIdentityReview(f.db,f.config,admin,"123456789").status,"draft");
+  }finally{f.close();}
+});
+
+test("review portal script parses and respects a deployed subpath",async()=>{
+  const {reviewPortal}=await import("./identity-review-portal.js");
+  const html=reviewPortal("synthetic-nonce");
+  const script=html.split('<script nonce="synthetic-nonce">')[1].split("</script>")[0];
+  assert.doesNotThrow(()=>new Function(script));
+  assert.ok(script.includes('location.pathname.lastIndexOf("/identity-review")'));
+  assert.ok(!script.includes('fetch("/api/v1/identity-review/'));
 });

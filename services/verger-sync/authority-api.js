@@ -108,8 +108,8 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
   }
 
   async function deliverInvitation(invitation, email) {
-    return sendMail({ email, subject: "Votre code de connexion", text:
-      "Dans Verger Associations, ouvrez « J’ai reçu un code de connexion », collez ce code et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
+    return sendMail({ email, subject: "Votre code d'invitation", text:
+      "Dans Verger Associations, sélectionnez « J’ai reçu un code d’invitation » ou « J’ai un code d’invitation ». Sur certains écrans, ce bouton s’intitule « J’ai reçu un code de connexion ». Collez le code ci-dessous et choisissez votre mot de passe personnel (12 caractères minimum) avant de valider :\r\n\r\n" +
       invitation.token + "\r\n\r\nIl est valable 7 jours et utilisable une seule fois. Pour les connexions suivantes, utilisez votre adresse e-mail et votre mot de passe. Si votre code a déjà été utilisé, choisissez Mot de passe oublié." });
   }
 
@@ -171,7 +171,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   // Private documents are accepted only on the dedicated authenticated route.
   app.post("/api/v1/organization/identity-review/upload", withSession(db), (request,response,next)=>{
-    if (!reviewConfig || !request.secure) return response.status(503).json({error:"review_disabled",message:"La validation humaine est momentanément indisponible. Aucun document n’a été collecté."});
+    if (!reviewConfig?.intakeEnabled || !request.secure) return response.status(503).json({error:"review_disabled",message:"La validation humaine est momentanément indisponible. Aucun document n’a été collecté."});
     if (request.account.role !== "administrator" || request.account.needsPassword) return response.status(403).json({error:"forbidden",message:"Accès réservé à la présidence."});
     if (challengeRateLimited(request,"review-upload")) return response.status(429).json({error:"rate_limited",message:"Trop de demandes. Réessayez plus tard."});
     next();
