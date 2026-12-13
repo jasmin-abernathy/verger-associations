@@ -17,6 +17,6 @@ MaintainerNotes: |-
   Native core must be rebuilt from sources, not extracted from an earlier APK.
   PWA sources are in jasmin-abernathy/verger-associations; pin the exact web
   revision in the Android build recipe. Current package chat.simplex.app.verger.
-  Candidate 0.4.21 (code 23) uses native revision 54ac9e7382397f12f30c05e818184f7131236675
-  and web revision 32cfdfb58bde02fe3bda60249d2b18106f330831.
+  Candidate 0.4.21 (code 23) uses native revision 6777f9e4ad03b74100962d01339e6b9fa203b8ba
+  and web revision 2050e57b9d595f2dff0688fd4d9da6f657b36540.
   No Builds entry until a F-Droid-style source build and dependency audit pass.

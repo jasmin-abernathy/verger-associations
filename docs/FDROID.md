@@ -79,13 +79,13 @@ production tant que les garanties de conservation/suppression sont insuffisantes
 
 ## Expérience de compilation indépendante
 
-Une recette expérimentale arm64 est disponible dans le fork : https://github.com/jasmin-abernathy/simplex-chat/commit/54ac9e7382397f12f30c05e818184f7131236675 ; elle construit les bibliothèques depuis les cibles Nix du fork, sans ancien APK ni clé, puis assemble la variante FOSS release. La compilation et le contrôle F-Droid restent à valider. Ne pas préinscrire l'application comme conforme.
+Une recette expérimentale arm64 est disponible dans le fork : https://github.com/jasmin-abernathy/simplex-chat/commit/6777f9e4ad03b74100962d01339e6b9fa203b8ba ; elle construit les bibliothèques depuis les cibles Nix du fork, sans ancien APK ni clé, puis assemble la variante FOSS release. La compilation et le contrôle F-Droid restent à valider. Ne pas préinscrire l'application comme conforme.
 
 
 ## Révision candidate 0.4.21
 
-- Web et serveur : https://github.com/jasmin-abernathy/verger-associations/commit/32cfdfb58bde02fe3bda60249d2b18106f330831
-- Android : https://github.com/jasmin-abernathy/simplex-chat/commit/54ac9e7382397f12f30c05e818184f7131236675
-- APK pilote signée à construire : https://github.com/jasmin-abernathy/simplex-chat/actions/runs/49121541283 (ne pas publier avant vérification).
+- Web et serveur : https://github.com/jasmin-abernathy/verger-associations/commit/2050e57b9d595f2dff0688fd4d9da6f657b36540
+- Android : https://github.com/jasmin-abernathy/simplex-chat/commit/6777f9e4ad03b74100962d01339e6b9fa203b8ba
+- APK pilote signée à construire : https://github.com/jasmin-abernathy/simplex-chat/actions/runs/49122045170 (ne pas publier avant vérification).
 - L'expérience de compilation native précédente tourne sur le même cœur SimpleX ; attendre son résultat avant de relancer une construction intégrale sur le nouveau pin.
 - La recette et les métadonnées F-Droid restent des brouillons, pas une demande soumise.
