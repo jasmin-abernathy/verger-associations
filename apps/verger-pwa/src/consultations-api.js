@@ -199,6 +199,7 @@ async function request(path, {
   body,
   credentials = nativePlatform ? "omit" : "include",
   authenticated = true,
+  noRedirect = false,
 } = {}) {
   const base = getApiBaseUrl();
   if (!base) {
@@ -224,7 +225,7 @@ async function request(path, {
     credentials,
     headers,
     cache: "no-store",
-    ...(requestToken ? {redirect:"error"} : {}),
+    ...((requestToken || noRedirect) ? {redirect:"error"} : {}),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
@@ -267,4 +268,18 @@ export function updateAccountProfile(values) {
 
 export function updateAssociationRegistry(values) {
   return request("/organization/registry", {method:"POST",body:values});
+}
+
+
+export function trustedReviewServer() {
+  try {
+    const current=new URL(getApiBaseUrl(),location.origin);
+    const configured=String(import.meta.env.VITE_VERGER_API_URL || "").trim().replace(/\/$/,"");
+    const expected=new URL(configured ? (configured.endsWith("/api/v1")?configured:configured+"/api/v1") : "/api/v1",location.origin);
+    return current.protocol==="https:" && current.href===expected.href && !current.username && !current.password;
+  } catch {return false;}
+}
+export function identityReviewAction(action, body) {
+  if (!trustedReviewServer()) throw new Error(t("La transmission de justificatifs est réservée au serveur HTTPS préconfiguré."));
+  return request("/organization/identity-review/"+action,{method:"POST",body,noRedirect:true});
 }

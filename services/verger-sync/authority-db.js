@@ -124,7 +124,7 @@ export function migrateAuthorityDatabase(db) {
   const columns = db.prepare("PRAGMA table_info(organizations)").all().map(row => row.name);
   for (const [name, type] of [
     ["domain", "TEXT"], ["domain_verified_at", "TEXT"],
-    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"], ["registry_identifier", "TEXT"], ["registry_name", "TEXT"], ["registry_siren", "TEXT"], ["registry_verified_at", "TEXT"], ["registry_rna", "TEXT"], ["registry_link_domain", "TEXT"], ["registry_linked_at", "TEXT"]
+    ["description", "TEXT"], ["theme_color", "TEXT"], ["modules_json", "TEXT"], ["join_code", "TEXT"], ["logo_data_url", "TEXT"], ["registry_identifier", "TEXT"], ["registry_name", "TEXT"], ["registry_siren", "TEXT"], ["registry_verified_at", "TEXT"], ["registry_rna", "TEXT"], ["registry_link_domain", "TEXT"], ["registry_linked_at", "TEXT"], ["registry_mode", "TEXT"]
   ]) {
     if (!columns.includes(name)) db.exec(`ALTER TABLE organizations ADD COLUMN ${name} ${type}`);
   }
@@ -137,6 +137,19 @@ export function migrateAuthorityDatabase(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_domain_unique ON organizations(domain);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_registry_link_siren ON organizations(registry_siren) WHERE registry_linked_at IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_registry_link_rna ON organizations(registry_rna) WHERE registry_linked_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS identity_reviews (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      declared_name TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      identifier TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('draft','pending','approved','rejected','expired','cancelled')),
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      decided_at TEXT
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_identity_review ON identity_reviews(organization_id) WHERE status IN ('draft','pending');
     CREATE TABLE IF NOT EXISTS registry_domain_verifications (
       id TEXT PRIMARY KEY,
       organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,

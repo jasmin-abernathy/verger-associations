@@ -13,9 +13,9 @@ export function registryStatus(row, now = Date.now(), websiteMatches = officialW
   const checkedAt = Date.parse(row.registry_verified_at);
   const status = !Number.isFinite(checkedAt) || checkedAt > now || now - checkedAt >= REGISTRY_TTL_MS ||
     normalizeName(row.name) !== normalizeName(row.registry_name) || row.registry_link_domain !== row.domain ||
-    !websiteMatches(row.registry_rna,row.domain,{now}) ? "expired" : "identified";
+    (row.registry_mode !== "manual" && !websiteMatches(row.registry_rna,row.domain,{now})) ? "expired" : "identified";
   return { status, identifier:row.registry_identifier, officialName:row.registry_name,
-    checkedAt:row.registry_verified_at, source:"FR_SIRENE_RNA", siren:row.registry_siren };
+    checkedAt:row.registry_verified_at, source:row.registry_mode === "manual" ? "FR_MANUAL_REVIEW" : "FR_SIRENE_RNA", siren:row.registry_siren };
 }
 
 export async function verifyAssociationRegistry(identifier, declaredName, { fetcher = fetch, now = Date.now() } = {}) {
@@ -81,6 +81,6 @@ export function establishRegistryLink(db, organization, result, proof, websiteMa
     fail(409,"registry_already_linked","Retirez explicitement l’identification existante avant de la remplacer.");
   const taken=db.prepare("SELECT id FROM organizations WHERE id<>? AND registry_linked_at IS NOT NULL AND (registry_siren=? OR registry_rna=?)").get(organization.id,result.siren,result.rna);
   if (taken) fail(409,"registry_claimed","Cette association est déjà rattachée à un espace. Contactez son administrateur ou le support.");
-  db.prepare("UPDATE organizations SET registry_identifier=?,registry_name=?,registry_siren=?,registry_verified_at=?,registry_rna=?,registry_link_domain=?,registry_linked_at=? WHERE id=?")
+  db.prepare("UPDATE organizations SET registry_identifier=?,registry_name=?,registry_siren=?,registry_verified_at=?,registry_rna=?,registry_link_domain=?,registry_linked_at=?,registry_mode='automatic' WHERE id=?")
     .run(result.identifier,result.officialName,result.siren,result.checkedAt,result.rna,organization.domain,new Date().toISOString(),organization.id);
 }

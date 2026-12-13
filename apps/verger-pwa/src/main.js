@@ -56,6 +56,7 @@ import {
   completePasswordRecovery,
   updateOrganizationProfile,
   updateAssociationRegistry,
+  identityReviewAction, trustedReviewServer,
   updateOrganizationLogo,
   updateAccountProfile,
   organizationByDomain,
@@ -138,7 +139,7 @@ function selectedDomain(values) {
   return String(values.domain === "__new__" ? values.newDomain : values.domain || "").trim();
 }
 function resetAuthorityView() {
-  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,themeColor:null,memberCount:null,memberDirectoryEnabled:null,memberDirectory:null,memberDirectoryError:false,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
+  Object.assign(authorityState, {polls:[],selectedPoll:null,results:null,organization:null,registryChallenge:null,themeColor:null,memberCount:null,memberDirectoryEnabled:null,memberDirectory:null,memberDirectoryError:false,memberInvitation:null,accountInvitation:null,accessRequests:[],accessApproval:null,messagingMembers:null,associationAccounts:null,associationInvitations:[],messagingRegistry:null,accountsError:"",directoryInvitation:null});
   pollRoute = "";
   moreTab = "";
 }
@@ -452,6 +453,7 @@ function context() {
     embeddedSimplex,
     rememberSessionAvailable: canRememberNativeSession(),
     authority: authorityState,
+    trustedReviewServer: trustedReviewServer(),
     themeColor: authorityState.themeColor,
     sharedGovernance,
     moreTab,
@@ -577,6 +579,32 @@ async function handleForm(form) {
   }
   if (["member", "member-edit", "member-resend", "organization", "sync", "modules", "association-theme", "account-invite", "association-registry", "association-registry-clear", "association-registry-start"].includes(type) && !isAdministrator()) {
     showToast(t("Fonction réservée aux administrateurs"), true);
+    return;
+  }
+  if (type.startsWith("identity-review-")) {
+    if (!isAdministrator()) return;
+    const account=authorityState.account,button=form.querySelector("button");
+    if (button) button.disabled=true;
+    try {
+      const action=type.slice("identity-review-".length);
+      let payload={identifier:values.identifier,id:values.id};
+      if (action==="upload") {
+        const file=values.document;
+        if (!(file instanceof File) || !file.size || file.size>2*1024*1024) throw new Error(t("Choisissez un PDF de 2 Mo maximum."));
+        if (values.acknowledged!=="on") throw new Error(t("Confirmez les consignes de confidentialité."));
+        const bytes=new Uint8Array(await file.arrayBuffer());let data="";
+        for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
+        payload={id:values.id,acknowledged:true,document:btoa(data)};
+        bytes.fill(0);data="";
+      }
+      if (!isCurrentAssociation(account,account.organizationId))return;
+      const result=await identityReviewAction(action,payload);
+      if (!isCurrentAssociation(account,account.organizationId))return;
+      authorityState.organization={...authorityState.organization,identityReview:{available:true,review:result.review||null}};
+      form.reset();render();
+      showToast(t(action==="upload"?"Justificatif transmis pour validation.":action==="cancel"?"Demande annulée.":"Dossier de validation créé."));
+    } catch(error) {showToast(authorityMessage(error),true);}
+    finally {if(button)button.disabled=false;}
     return;
   }
   if (["account-role","account-resend","account-invitation-resend","account-delete","account-invitation-delete"].includes(type)) {
@@ -1455,7 +1483,7 @@ async function handleAuthorityForm(form, type, values) {
 function authorityMessage(error) {
   if (error?.status === 404 && error?.code === "http_error") return t("Service de comptes et consultations indisponible.");
   if (error instanceof TypeError && /fetch/i.test(error.message || "")) return t("Serveur Verger indisponible. Vérifiez votre connexion puis réessayez.");
-  return error?.message || t("Opération impossible");
+  return error?.message ? t(error.message) : t("Opération impossible");
 }
 
 async function closeSelectedPoll(id) {

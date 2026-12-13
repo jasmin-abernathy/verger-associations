@@ -564,9 +564,9 @@ function verificationCard(context, editable) {
   const fresh = identity.status === "identified" && Date.parse(identity.checkedAt) + 90 * 86400000 > Date.now();
   return html `<article class="card"><h2>${t("Identité de l’organisation")}</h2>
     <p><strong>${t("Domaine :")}</strong> ${e(organization.domain || "—")} · ${t(organization.domainVerifiedAt ? "Domaine vérifié" : "Domaine non confirmé")}</p>
-    <p><strong>${fresh ? t("Association identifiée — site officiel confirmé") : t(identity.status === "expired" || identity.status === "identified" ? "Identification à renouveler" : "Nom déclaré — identité non authentifiée")}</strong></p>
-    ${fresh ? html `<p>${e(identity.officialName)} · ${e(identity.identifier)} · <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/${e(identity.siren)}" target="_blank" rel="noopener noreferrer">${t("Voir le registre public")}</a></p>` : ""}
-    <p class="muted">${t("Un nom, un numéro de registre ou un logo peuvent être copiés. Seul un domaine confirmé par le registre public et contrôlé à nouveau permet une identification officielle. Ce statut ne prouve pas un mandat légal.")}</p>
+    <p><strong>${fresh ? t(identity.source === "FR_MANUAL_REVIEW" ? "Association identifiée — habilitation examinée" : "Association identifiée — site officiel confirmé") : t(identity.status === "expired" || identity.status === "identified" ? "Identification à renouveler" : "Nom déclaré — identité non authentifiée")}</strong></p>
+    ${fresh ? html `<p>${e(identity.officialName)} · ${e(identity.identifier)} ${identity.siren ? html `· <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/${e(identity.siren)}" target="_blank" rel="noopener noreferrer">${t("Voir le registre public")}</a>` : ""}</p>` : ""}
+    <p class="muted">${t("Un nom, un numéro de registre ou un logo peuvent être copiés. L’identification exige la confirmation indépendante du site ou un contrôle humain du mandat. Elle ne confère aucun droit sur un espace existant.")}</p>
     ${editable && account.role === "administrator" && organization.domainVerifiedAt ? html `<p>${t("Facultatif : les collectifs informels et organisations non déclarées peuvent utiliser Verger sans identification officielle.")}</p>
       <p class="muted">${t("Le nom et le site doivent correspondre aux sources publiques. Si le registre ne fournit pas votre site, vous pouvez continuer sans identification officielle.")}</p>
       <form data-form="association-registry-start"><button class="secondary">${t(activeChallenge ? "Générer un nouveau code" : "Confirmer le rattachement officiel")}</button></form>
@@ -578,6 +578,32 @@ function verificationCard(context, editable) {
         <label>${t("Méthode de vérification")}<select name="method"><option value="dns">DNS TXT</option><option value="file">${t("Fichier HTTPS")}</option></select></label>
         <button>${t("Vérifier le registre et le domaine")}</button>
       </form>` : ""}
-      ${identity.identifier ? html `<form data-form="association-registry-clear"><button class="secondary">${t("Retirer l’identification")}</button></form>` : ""}` : ""}
+      ${identity.identifier ? html `<form data-form="association-registry-clear"><button class="secondary">${t("Retirer l’identification")}</button></form>` : ""}
+       ${humanVerificationCard(context,organization)}` : ""}
   </article>`;
+}
+
+
+function humanVerificationCard(context,organization) {
+  const mode=organization.identityReview;
+  const review=mode?.review;
+  if (!mode?.available || !context.trustedReviewServer) return "";
+  const current=review && ["draft","pending"].includes(review.status);
+  const statuses={approved:"Validation humaine approuvée",rejected:"Demande refusée",expired:"Demande expirée",cancelled:"Demande annulée"};
+  return html `<section class="card"><h3>${t("Validation humaine facultative")}</h3>
+    <p>${t("Cette vérification protège votre association contre les tentatives d’usurpation à partir de son nom, de son logo ou de numéros trouvés sur Internet. Elle est facultative : les collectifs non officiels peuvent utiliser Verger sans envoyer de document.")}</p>
+    <p>${t("Si le site de votre association ne peut pas être confirmé par le registre, Le Potager du Web examine votre mandat et le confirme par un contact indépendant. Le dossier reste privé et ne donne aucun accès à un espace existant.")}</p>
+    <p><strong>${t("Suppression automatique des justificatifs")}</strong> — ${t("Le PDF est chiffré et réservé au service de validation. Il est supprimé automatiquement du serveur après acceptation, refus ou annulation, ou au plus tard à l’expiration du délai de 30 jours. Seul le résultat de la vérification est conservé pour gérer le statut de l’association.")}</p>
+    ${!current && review ? html `<p role="status">${t(statuses[review.status]||"")}</p>` : ""}
+    ${!current ? html `<form class="form" data-form="identity-review-start"><label>${t("SIREN ou RNA (France)")}<input name="identifier" required maxlength="20" autocomplete="off"></label><button>${t("Créer un dossier de validation")}</button></form>` : ""}
+    ${review?.status==="draft" && review.canUpload ? html `<p>${t("Joignez un extrait expurgé de la désignation du représentant ou une délégation signée et datée, avec le domaine, la personne autorisée à administrer Verger et le code unique du dossier. Un document public seul ne suffit pas.")}</p>
+      <p>${t("Code du dossier :")} <code>${e(review.id)}</code></p>
+      <form class="form" data-form="identity-review-upload"><input type="hidden" name="id" value="${e(review.id)}">
+      <label>${t("Justificatif expurgé (PDF, 2 Mo maximum)")}<input type="file" name="document" required accept="application/pdf,.pdf"></label>
+      <label class="check-row"><input type="checkbox" name="acknowledged" required>${t("Je fournis uniquement l’extrait nécessaire : ni pièce d’identité, ni liste de membres, ni coordonnées privées, ni données sensibles inutiles. Le document sera chiffré, accessible au seul service de validation et supprimé après décision ou après 30 jours.")}</label>
+      <button>${t("Transmettre le justificatif")}</button></form>` : ""}
+    ${review?.status==="draft" && !review.canUpload ? html `<p>${t("Le dossier est ouvert par un autre administrateur.")}</p>` : ""}
+    ${review?.status==="pending" ? html `<p role="status">${t("Dossier en attente d’un contrôle humain. Aucun statut officiel avant validation.")}</p>` : ""}
+    ${current ? html `<form data-form="identity-review-cancel"><input type="hidden" name="id" value="${e(review.id)}"><button class="secondary">${t("Annuler et supprimer le justificatif")}</button></form>` : ""}
+  </section>`;
 }

@@ -1,3 +1,5 @@
+import {identityReviewConfig, reviewerAuthenticated, purgeIdentityReviews, reviewForAccount, beginIdentityReview, uploadIdentityReview, cancelIdentityReview, listIdentityReviews, readIdentityReview, decideIdentityReview} from "./identity-review.js";
+import {reviewPortal} from "./identity-review-portal.js";
 import { registryStatus, verifyAssociationRegistry, establishRegistryLink } from "./association-registry.js";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_ROLES, transaction } from "./authority-db.js";
@@ -81,8 +83,19 @@ function validMessagingLink(value) {
 const COOKIE = "verger_session";
 
 export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins = [], nativeOrigins = [], dnsResolver, fileReader, deliverPasswordReset, deliverMail, issueTransportTicket, governanceHttps }) {
+  let reviewConfig = null;
+  try { if(cookieSecure)reviewConfig = identityReviewConfig(); }
+  catch { console.error("Identity review disabled: private storage configuration invalid."); }
+  if (reviewConfig) {
+    const purge = () => { try { purgeIdentityReviews(db,reviewConfig); } catch { console.error("Identity review purge failed; check private storage."); } };
+    purge();
+    const timer=setInterval(purge,15*60*1000); timer.unref();
+  }
   function organizationFor(account) {
     const profile = organizationProfile(db, account);
+    if(account.role === "administrator" && account.active && !account.needsPassword) {
+      try { profile.identityReview=reviewForAccount(db,reviewConfig,account); } catch { profile.identityReview={available:false,review:null}; }
+    }
     if (issueTransportTicket || governanceHttps) profile.sharedGovernance = true;
     if (governanceHttps) profile.sharedGovernanceTransport = "https";
     return profile;
@@ -156,6 +169,45 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
     } catch (error) { next(error); }
   });
 
+  // Private documents are accepted only on the dedicated authenticated route.
+  app.post("/api/v1/organization/identity-review/upload", withSession(db), (request,response,next)=>{
+    if (!reviewConfig || !request.secure) return response.status(503).json({error:"review_disabled",message:"La validation humaine est momentanément indisponible. Aucun document n’a été collecté."});
+    if (request.account.role !== "administrator" || request.account.needsPassword) return response.status(403).json({error:"forbidden",message:"Accès réservé à la présidence."});
+    if (challengeRateLimited(request,"review-upload")) return response.status(429).json({error:"rate_limited",message:"Trop de demandes. Réessayez plus tard."});
+    next();
+  }, express.json({limit:"3mb"}), (request,response,next)=>{
+    try{
+      const {id,document,acknowledged}=request.body||{};
+      const review=uploadIdentityReview(db,reviewConfig,request.account,id,document,acknowledged);
+      response.json({review});
+    }catch(error){next(error);}
+  });
+  app.get("/identity-review", (request,response)=>{
+    if(!reviewConfig || !request.secure)return response.sendStatus(404);
+    const nonce=randomUUID();
+    response.set({"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});
+    response.type("html").send(reviewPortal(nonce));
+  });
+  function reviewerOnly(request,response,next){
+    if(!request.secure || !reviewerAuthenticated(reviewConfig,request.headers.authorization)){
+      if(challengeRateLimited(request,"reviewer-auth"))return response.sendStatus(429);
+      return response.status(401).json({error:"reviewer_required",message:"Accès de validation refusé."});
+    }
+    next();
+  }
+  app.get("/api/v1/identity-review/queue",reviewerOnly,(request,response,next)=>{
+    try{response.json({reviews:listIdentityReviews(db,reviewConfig)});}catch(error){next(error);}
+  });
+  app.get("/api/v1/identity-review/:id/document",reviewerOnly,(request,response,next)=>{
+    try{
+      const document=readIdentityReview(db,reviewConfig,request.params.id);
+      response.set({"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox","Content-Disposition":"attachment; filename=justificatif.pdf"});
+      response.type("application/pdf").send(document);
+    }catch(error){next(error);}
+  });
+  app.post("/api/v1/identity-review/:id/decision",reviewerOnly,express.json({limit:"4kb"}),(request,response,next)=>{
+    try{response.json({review:decideIdentityReview(db,reviewConfig,request.params.id,request.body)});}catch(error){next(error);}
+  });
   app.use("/api/v1", express.json({ limit: "64kb" }));
 
   app.post("/api/v1/organizations/verification/start", (request, response, next) => {
@@ -271,6 +323,16 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
 
   // Optional identification, separate from the existing domain challenge.
   // A match never establishes legal authority or changes account permissions.
+  app.post("/api/v1/organization/identity-review/start",withSession(db),(request,response,next)=>{
+    try{
+      if(!request.secure)throw new AuthorityError(403,"review_https_required","La transmission de justificatifs nécessite HTTPS.");
+      if(challengeRateLimited(request,"review-start"))throw new AuthorityError(429,"rate_limited","Trop de demandes. Réessayez plus tard.");
+      response.json({review:beginIdentityReview(db,reviewConfig,request.account,request.body?.identifier)});
+    }catch(error){next(error);}
+  });
+  app.post("/api/v1/organization/identity-review/cancel",withSession(db),(request,response,next)=>{
+    try{cancelIdentityReview(db,reviewConfig,request.account,request.body?.id);response.json({ok:true});}catch(error){next(error);}
+  });
   app.post("/api/v1/organization/registry", withSession(db), async (request, response, next) => {
     try {
       const account = request.account;
@@ -283,7 +345,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       if (request.body?.start === true) {
         return response.json({challenge:startRegistryDomainVerification(db,account)});
       } else if (request.body?.clear === true) {
-        db.prepare("UPDATE organizations SET registry_identifier=NULL, registry_name=NULL, registry_siren=NULL, registry_verified_at=NULL, registry_rna=NULL, registry_link_domain=NULL, registry_linked_at=NULL WHERE id=?").run(account.organizationId);
+        db.prepare("UPDATE organizations SET registry_identifier=NULL, registry_name=NULL, registry_siren=NULL, registry_verified_at=NULL, registry_rna=NULL, registry_link_domain=NULL, registry_linked_at=NULL, registry_mode=NULL WHERE id=?").run(account.organizationId);
       } else {
         // Verify an account-specific, one-use challenge against the already verified site.
         const proof = await proveRegistryDomain(db,account,request.body);
@@ -741,7 +803,7 @@ export function mountAuthorityApi(app, { db, cookieSecure = true, allowedOrigins
       return;
     }
     const status = Number(error?.status) || 500;
-    if (status >= 500) console.error(error);
+    if (status >= 500) { if (_request.path.includes("identity-review")) console.error("Identity review request failed."); else console.error(error); }
     response.status(status).json({
       error: error?.code || "internal_error",
       message: status >= 500 ? "Erreur interne" : error.message,
