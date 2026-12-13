@@ -111,8 +111,9 @@ export async function completeDomainVerification(db, payload, { dnsResolver = re
     if (!latest || latest.used_at || latest.expires_at <= now()) fail(410, "verification_expired", "Code expiré ou déjà utilisé");
     ensureUnclaimed(db, domain);
     const organizationId = createOrganization(db, { name });
+    const domainVerifiedAt = now();
     db.prepare("UPDATE organizations SET domain = ?, domain_verified_at = ?, description = ?, theme_color = ?, modules_json = ? WHERE id = ?")
-      .run(domain, now(), description, color, JSON.stringify(modules), organizationId);
+      .run(domain, domainVerifiedAt, description, color, JSON.stringify(modules), organizationId);
     const account = createAccount(db, {
       organizationId, email: payload.email, password: payload.password, role: "administrator",
     });
@@ -120,7 +121,7 @@ export async function completeDomainVerification(db, payload, { dnsResolver = re
     const session = createSession(db, account);
     return {
       account,
-      organization: { id: organizationId, name, description, domain, domainVerified: true, themeColor: color, modules },
+      organization: { id: organizationId, name, description, domain, domainVerified: true, domainVerifiedAt, registry: {status:"unidentified"}, themeColor: color, modules },
       session,
     };
   });
