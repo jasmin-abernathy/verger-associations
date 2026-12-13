@@ -64,7 +64,7 @@ function publicReview(row,actor){
 export function reviewForAccount(db,config,actor){
   activeAdmin(actor); if(!config)return {available:false,review:null};
   purgeIdentityReviews(db,config);
-  return {available:config.intakeEnabled,review:publicReview(db.prepare("SELECT * FROM identity_reviews WHERE organization_id=? ORDER BY created_at DESC LIMIT 1").get(actor.organizationId),actor)};
+  return {available:config.intakeEnabled,review:publicReview(db.prepare("SELECT * FROM identity_reviews WHERE organization_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(actor.organizationId),actor)};
 }
 export function beginIdentityReview(db,config,actor,rawId){
   intakeEnabled(config);activeAdmin(actor);purgeIdentityReviews(db,config);

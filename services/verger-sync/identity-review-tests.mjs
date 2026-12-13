@@ -74,6 +74,8 @@ test("cancellation, expiration and changed applicant never grant a badge",()=>{
     assert.deepEqual(readdirSync(f.dir),[]);
     draft=beginIdentityReview(f.db,f.config,admin,"W123456789");
     uploadIdentityReview(f.db,f.config,admin,draft.id,data,true);
+    // New cases can share a millisecond timestamp with cancelled cases.
+    f.db.prepare("UPDATE identity_reviews SET created_at=? WHERE organization_id=?").run(new Date().toISOString(),admin.organizationId);
     f.db.prepare("UPDATE identity_reviews SET expires_at=? WHERE id=?").run(new Date(Date.now()-1000).toISOString(),draft.id);
     purgeIdentityReviews(f.db,f.config);
     assert.deepEqual(readdirSync(f.dir),[]);

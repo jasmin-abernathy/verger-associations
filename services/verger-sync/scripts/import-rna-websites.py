@@ -46,14 +46,18 @@ def rows(stream):
     import itertools
     reader = csv.DictReader(itertools.chain([first], stream), delimiter=delimiter)
     fields = {f.strip().lower(): f for f in reader.fieldnames or []}
-    if not {"id", "siteweb", "date_disso"} <= fields.keys():
-        raise ValueError("Unexpected RNA Waldec schema (id, siteweb, date_disso required)")
+    if not {"id", "siteweb", "date_disso", "position"} <= fields.keys():
+        raise ValueError("Unexpected RNA Waldec schema (id, siteweb, date_disso, position required)")
     for row in reader:
         identifier = (row.get(fields["id"]) or "").strip().upper()
         if not RNA.fullmatch(identifier):
             continue
+        # Official Waldec uses A/D/S for active/dissolved/deleted, and
+        # 0001-01-01 for the absence of a dissolution date.
+        if (row.get(fields["position"]) or "").strip() != "A":
+            continue
         dissolved = (row.get(fields["date_disso"]) or "").strip()
-        if dissolved and dissolved not in ("0000-00-00","00000000"):
+        if dissolved and dissolved not in ("0000-00-00","00000000","0001-01-01"):
             continue
         host = hostname(row.get(fields["siteweb"]) or "")
         if host:
