@@ -5,7 +5,7 @@ La version pilote Android 0.4.19 (code 21) utilise les sources Web du commit
 sources Android du commit `5d127a965b89c60367d393ac4c4a795bacb31e8b` du fork
 simplex-chat. Les branches feature/verger-i18n-fdroid de ces dépôts prolongent
 ce pilote. Ne pas repartir aveuglément de main, qui ne contient pas tous les
-changements du pilote. Cible proposée : 0.4.20, code 22 (à confirmer par build).
+changements du pilote. Cible proposée : 0.4.21, code 23 (à confirmer par build).
 Ne pas distribuer un APK tant que la compilation et les tests n'ont pas abouti.
 
 ## Préparation
@@ -22,7 +22,10 @@ Ne pas distribuer un APK tant que la compilation et les tests n'ont pas abouti.
 - Le serveur Verger est requis pour les comptes, consultations, accès et
   espaces partagés ; les fonctionnalités locales restent disponibles hors ligne.
   Messagerie via le moteur SimpleX. L'identification via le registre public
-  est facultative. Aucun justificatif n'est demandé, aucune preuve de mandat.
+  est facultative. Le contrôle de domaine et du registre est distinct de la
+  validation humaine de mandat. L'envoi facultatif d'un PDF expurgé est prévu
+  pour cette dernière, mais reste désactivé en production jusqu'à validation
+  des exclusions de sauvegarde et des protections des données.
 - Préférence de langue sur l'appareil : auto (FR/EN selon appareil, EN si aucune
   langue prise en charge), français, anglais. Le changement recharge l'UI ;
   l'utilisateur peut devoir se reconnecter. Les contenus saisis restent inchangés.
@@ -67,23 +70,22 @@ https://f-droid.org/en/docs/Submitting_to_F-Droid/
 
 ## Vérifications pour le serveur
 
-Les nouvelles colonnes registry_* sont additives ; conserver une sauvegarde de
-la base avant déploiement, tester sur un serveur de staging, et déployer le
-serveur avant l'app. Le contrôle existant de site DNS TXT ou fichier HTTPS
-valide un défi d'une heure, unique et non réutilisable ; le contrôle HTTPS
-refuse les adresses privées et redirections. Ce n'est pas une preuve de mandat.
-Le nouvel endpoint authentifié et réservé à la présidence permet une
-identification facultative via l'API Recherche d'Entreprises (SIRENE). Il exige
-le numéro exact, le nom officiel normalisé, un enregistrement actif et une
-catégorie associative. Il stocke seulement numéro, nom, SIREN public et date.
-Les RNA uniquement présents dans le RNA hors Sirene ne sont pas encore couverts,
-ainsi que certaines organisations non diffusibles et associations d'Alsace-Moselle
-sans SIREN. Le statut expire après 90 jours ; il peut être retiré. Il n'est
-jamais donné automatiquement à un collectif sans déclaration. Le contrôle
-du domaine reste requis pour un espace connecté ; l'exploration locale reste libre.
-Sources du registre : https://recherche-entreprises.api.gouv.fr/openapi.json ;
-https://www.data.gouv.fr/datasets/repertoire-national-des-associations/
+Voir [Identité et prévention des usurpations](ASSOCIATION-IDENTITY-SECURITY.md)
+pour les contrôles DNS/HTTPS, le rattachement indépendant au site publié dans
+le RNA, l'identification facultative, les collectifs informels et la revue
+humaine. Une preuve technique ou une donnée publique ne doit jamais permettre
+la reprise d'un espace actif. Les justificatifs restent désactivés en
+production tant que les garanties de conservation/suppression sont insuffisantes.
 
 ## Expérience de compilation indépendante
 
-Une recette expérimentale arm64 est disponible dans le fork : https://github.com/jasmin-abernathy/simplex-chat/tree/build/verger-fdroid-source-22 ; elle construit les bibliothèques depuis les cibles Nix du fork, sans ancien APK ni clé, puis assemble la variante FOSS release. La compilation et le contrôle F-Droid restent à valider. Ne pas préinscrire l'application comme conforme.
+Une recette expérimentale arm64 est disponible dans le fork : https://github.com/jasmin-abernathy/simplex-chat/commit/54ac9e7382397f12f30c05e818184f7131236675 ; elle construit les bibliothèques depuis les cibles Nix du fork, sans ancien APK ni clé, puis assemble la variante FOSS release. La compilation et le contrôle F-Droid restent à valider. Ne pas préinscrire l'application comme conforme.
+
+
+## Révision candidate 0.4.21
+
+- Web et serveur : https://github.com/jasmin-abernathy/verger-associations/commit/32cfdfb58bde02fe3bda60249d2b18106f330831
+- Android : https://github.com/jasmin-abernathy/simplex-chat/commit/54ac9e7382397f12f30c05e818184f7131236675
+- APK pilote signée à construire : https://github.com/jasmin-abernathy/simplex-chat/actions/runs/49121541283 (ne pas publier avant vérification).
+- L'expérience de compilation native précédente tourne sur le même cœur SimpleX ; attendre son résultat avant de relancer une construction intégrale sur le nouveau pin.
+- La recette et les métadonnées F-Droid restent des brouillons, pas une demande soumise.

@@ -15,6 +15,6 @@
 
 **Summary:** Organise association life and communicate with members.
 
-**Description:** Verger Associations is a local-first tool for associations and informal groups, with meetings, decisions, tasks, volunteer needs, events, resources, member administration, polls and integrated SimpleX messaging. It offers French and English in one app. Some collaborative features require a Verger server. Informal organisations can use it without a public association identifier; official-register identification is optional and does not establish the representative's legal authority. The Android client is based on a fork of SimpleX.
+**Description:** Verger Associations is a local-first tool for associations and informal groups, with meetings, decisions, tasks, volunteer needs, events, resources, member administration, polls and integrated SimpleX messaging. It offers French and English in one app. Some collaborative features require a Verger server. Informal organisations can use it without a public association identifier. An optional official-register identification requires independent matching of the organisation's website and a fresh proof of control. Optional human review of the representative's mandate is planned but document intake stays disabled until the retention and privacy requirements are met. No verification grants access to an existing workspace. The Android client is based on a fork of SimpleX.
 
 **Current status:** candidate in development, do not file this request as compliant until the native build recipe is verified.
